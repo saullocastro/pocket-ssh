@@ -23,6 +23,16 @@ class Store {
         value: jsonEncode(hosts.map((h) => h.toJson()).toList()),
       );
 
+  /// Saves one changed host in place (matched by id). Does nothing for a
+  /// host that isn't saved, such as a quick connection.
+  static Future<void> updateHost(Host host) async {
+    final hosts = await loadHosts();
+    final i = hosts.indexWhere((h) => h.id == host.id);
+    if (i < 0) return;
+    hosts[i] = host.copy();
+    await saveHosts(hosts);
+  }
+
   /// OpenSSH `known_hosts` text of the host keys the user has accepted.
   static Future<String> loadKnownHosts() async =>
       await _storage.read(key: _knownHostsKey) ?? '';

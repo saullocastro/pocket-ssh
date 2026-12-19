@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../models/host.dart';
+import '../version.dart';
 import '../services/store.dart';
 import 'host_edit_screen.dart';
 import 'known_hosts_screen.dart';
@@ -150,7 +151,7 @@ class _HostListScreenState extends State<HostListScreen> {
                 showAboutDialog(
                   context: context,
                   applicationName: 'Pocket SSH',
-                  applicationVersion: '1.1.0',
+                  applicationVersion: appVersion,
                   applicationLegalese: 'MIT License',
                   children: const [
                     SizedBox(height: 12),
