@@ -1,0 +1,232 @@
+import 'package:flutter/material.dart';
+
+import '../models/host.dart';
+import '../services/store.dart';
+import 'host_edit_screen.dart';
+import 'known_hosts_screen.dart';
+import 'terminal_screen.dart';
+
+class HostListScreen extends StatefulWidget {
+  const HostListScreen({super.key});
+
+  @override
+  State<HostListScreen> createState() => _HostListScreenState();
+}
+
+class _HostListScreenState extends State<HostListScreen> {
+  List<Host> _hosts = [];
+  bool _loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    try {
+      final hosts = await Store.loadHosts();
+      if (mounted) setState(() => _hosts = hosts);
+    } catch (e) {
+      _snack('Could not read saved hosts: $e');
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _save() => Store.saveHosts(_hosts);
+
+  void _snack(String text) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+  }
+
+  Future<void> _addOrEdit([Host? existing]) async {
+    final result = await Navigator.of(context).push<Host>(
+      MaterialPageRoute(builder: (_) => HostEditScreen(host: existing)),
+    );
+    if (result == null) return;
+    setState(() {
+      final i = _hosts.indexWhere((h) => h.id == result.id);
+      if (i >= 0) {
+        _hosts[i] = result;
+      } else {
+        _hosts.add(result);
+      }
+    });
+    await _save();
+  }
+
+  Future<void> _delete(Host host) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delete host?'),
+        content: Text('"${host.title}" and its saved password or key will be removed.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Delete')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    setState(() => _hosts.removeWhere((h) => h.id == host.id));
+    await _save();
+  }
+
+  Future<void> _duplicate(Host host) async {
+    final copy = host.copy(id: DateTime.now().microsecondsSinceEpoch.toString())
+      ..label = '${host.title} (copy)';
+    setState(() => _hosts.add(copy));
+    await _save();
+  }
+
+  void _connect(Host host) {
+    Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => TerminalScreen(host: host)),
+    );
+  }
+
+  Future<void> _quickConnect() async {
+    final controller = TextEditingController();
+    String? error;
+    final host = await showDialog<Host>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) {
+          void submit() {
+            final h = Host.parseQuick(controller.text);
+            if (h == null) {
+              setLocal(() => error = 'Use the form user@host or user@host:port');
+            } else {
+              Navigator.pop(ctx, h);
+            }
+          }
+
+          return AlertDialog(
+            title: const Text('Quick connect'),
+            content: TextField(
+              controller: controller,
+              autofocus: true,
+              autocorrect: false,
+              enableSuggestions: false,
+              keyboardType: TextInputType.url,
+              decoration: InputDecoration(
+                hintText: 'user@host:22',
+                errorText: error,
+              ),
+              onSubmitted: (_) => submit(),
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+              FilledButton(onPressed: submit, child: const Text('Connect')),
+            ],
+          );
+        },
+      ),
+    );
+    controller.dispose();
+    if (host != null) _connect(host);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Pocket SSH'),
+        actions: [
+          IconButton(
+            tooltip: 'Quick connect',
+            icon: const Icon(Icons.bolt),
+            onPressed: _quickConnect,
+          ),
+          PopupMenuButton<String>(
+            onSelected: (v) {
+              if (v == 'known') {
+                Navigator.of(context).push(
+                  MaterialPageRoute(builder: (_) => const KnownHostsScreen()),
+                );
+              } else if (v == 'about') {
+                showAboutDialog(
+                  context: context,
+                  applicationName: 'Pocket SSH',
+                  applicationVersion: '1.0.0',
+                  children: const [
+                    Text('A free SSH terminal. Hosts, passwords and keys are '
+                        'stored only on this device, in its secure storage.'),
+                  ],
+                );
+              }
+            },
+            itemBuilder: (_) => const [
+              PopupMenuItem(value: 'known', child: Text('Trusted host keys')),
+              PopupMenuItem(value: 'about', child: Text('About')),
+            ],
+          ),
+        ],
+      ),
+      floatingActionButton: FloatingActionButton.extended(
+        onPressed: () => _addOrEdit(),
+        icon: const Icon(Icons.add),
+        label: const Text('Add host'),
+      ),
+      body: _loading
+          ? const Center(child: CircularProgressIndicator())
+          : _hosts.isEmpty
+              ? _empty()
+              : ListView.separated(
+                  padding: const EdgeInsets.only(bottom: 96),
+                  itemCount: _hosts.length,
+                  separatorBuilder: (_, __) => const Divider(height: 1),
+                  itemBuilder: (_, i) {
+                    final h = _hosts[i];
+                    return ListTile(
+                      leading: CircleAvatar(
+                        child: Icon(h.auth == AuthMethod.key ? Icons.key : Icons.terminal),
+                      ),
+                      title: Text(h.title),
+                      subtitle: Text(h.address),
+                      onTap: () => _connect(h),
+                      onLongPress: () => _addOrEdit(h),
+                      trailing: PopupMenuButton<String>(
+                        onSelected: (v) {
+                          switch (v) {
+                            case 'edit':
+                              _addOrEdit(h);
+                            case 'dup':
+                              _duplicate(h);
+                            case 'del':
+                              _delete(h);
+                          }
+                        },
+                        itemBuilder: (_) => const [
+                          PopupMenuItem(value: 'edit', child: Text('Edit')),
+                          PopupMenuItem(value: 'dup', child: Text('Duplicate')),
+                          PopupMenuItem(value: 'del', child: Text('Delete')),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+    );
+  }
+
+  Widget _empty() => Center(
+        child: Padding(
+          padding: const EdgeInsets.all(32),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.terminal, size: 64, color: Theme.of(context).colorScheme.primary),
+              const SizedBox(height: 16),
+              Text('No saved hosts yet', style: Theme.of(context).textTheme.titleLarge),
+              const SizedBox(height: 8),
+              const Text(
+                'Add a host to save its address and login, or tap ⚡ to connect once.',
+                textAlign: TextAlign.center,
+              ),
+            ],
+          ),
+        ),
+      );
+}

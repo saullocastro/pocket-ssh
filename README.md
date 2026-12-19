@@ -1,0 +1,92 @@
+# Pocket SSH
+
+A free, open-source SSH terminal for **Android and iPhone**, in the spirit of PuTTY.
+One Flutter codebase, no ads, no accounts, no tracking: everything stays on your phone.
+
+## Features
+
+- **Saved hosts**: name, address, port and username, like PuTTY's saved sessions. Plus ⚡ *Quick connect* (`user@host:port`).
+- **Password login**: saved, or asked for each time. Keyboard-interactive logins work too, including one-time codes.
+- **Key login**: paste an OpenSSH or PEM private key (Ed25519, ECDSA or RSA, encrypted or not), or **generate an Ed25519 key** in the app and copy its public key into the server's `~/.ssh/authorized_keys`.
+- **Host key checks**: the app asks you to trust a server the first time you connect, and warns you loudly if the server's key changes later (possible man-in-the-middle). You can review and forget trusted keys.
+- **Full terminal** (xterm-256color): works with vim, htop, tmux, nano and mc. You also get colours, mouse support, scrollback, resizing and window titles.
+- **Extra keys row**: Esc, Tab, sticky **Ctrl** and **Alt**, arrows that repeat when held, Home, End, PgUp, PgDn, Del, F1–F12 and common symbols.
+- Copy and paste, adjustable font size, reconnect with Enter, and a keep-alive.
+- Secrets are kept in the **iOS Keychain** and, on Android, encrypted with a key held in the **Android Keystore**.
+
+Built on [dartssh2](https://pub.dev/packages/dartssh2) (a pure-Dart SSH client) and [xterm.dart](https://github.com/TerminalStudio/xterm.dart).
+
+## Get the app
+
+### Android: ready-made APK
+Every push to `main` builds an APK in GitHub Actions: open **Actions → Build → latest run → Artifacts → pocket-ssh-android**.
+Version tags (`v1.0.0`, …) also attach `pocket-ssh.apk` to a GitHub Release.
+Copy it to your phone and open it. Android asks you to allow installs from that source.
+
+### iPhone
+Apple only allows apps that are signed. These are the free ways to sign it:
+
+1. **With a Mac (free Apple ID)**: build it yourself, as described below, and run it on your iPhone from Xcode. A free Apple ID signs the app for 7 days. After that, run it again from Xcode.
+2. **Without a Mac**: download `pocket-ssh-ios-unsigned` from Actions. Run the workflow by hand under **Actions → Build → Run workflow**, or take it from a tagged release. Then sideload it with a tool such as AltStore or Sideloadly, which signs it with your free Apple ID (also 7 days).
+3. **App Store / TestFlight**: requires an Apple Developer account ($99/year). See *Publishing* below.
+
+## Build it yourself
+
+You need the [Flutter SDK](https://docs.flutter.dev/get-started/install) 3.24 or newer and Python 3. For Android you also need Android Studio (or the Android SDK). For iPhone you need a Mac with Xcode.
+
+```bash
+git clone https://github.com/saullocastro/pocket-ssh.git
+cd pocket-ssh
+python3 tool/setup_platforms.py   # creates android/ and ios/ and sets permissions
+flutter pub get
+
+flutter run                       # run on a connected phone or emulator
+flutter build apk --release       # Android APK → build/app/outputs/flutter-apk/
+flutter build ios --release       # iPhone (then archive/sign in Xcode)
+```
+
+`tool/setup_platforms.py` runs `flutter create` and then makes these changes:
+- It adds the Android `INTERNET` permission. Without it, release builds can't open connections.
+- It sets the app name to "Pocket SSH".
+- It adds the iOS local-network permission text, which you need for servers on your LAN.
+
+## Using it
+
+1. Tap **Add host**. Fill in the host name or IP, the port and the username, then choose **Password** or **Private key**.
+2. For key login, the steps are:
+   1. Tap **Generate new key**. The public key is copied to the clipboard.
+   2. Add that line to `~/.ssh/authorized_keys` on the server, for example: `echo 'ssh-ed25519 AAAA… you@pocket-ssh' >> ~/.ssh/authorized_keys`.
+3. Tap the host to connect. The first time, the app shows the server's fingerprint. To check it, run this on the server: `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`.
+4. In the terminal:
+   - Tap the screen to bring up the keyboard.
+   - Tap **Ctrl** and then a letter for control keys, for example Ctrl then C.
+   - Long-press to select text, then use the **⋮** menu to copy or paste.
+
+**Note:** iOS pauses apps in the background, so the connection usually drops a little after you switch away. When you come back, press Enter to reconnect. To keep your work running, use `tmux` or `screen` on the server.
+
+## Publishing (optional)
+
+- **Google Play**: one-time $25 fee. Change the application ID (`io.github.saullocastro.pocket_ssh`) if you want, set up a release signing key ([guide](https://docs.flutter.dev/deployment/android)) and upload with `flutter build appbundle`.
+- **App Store**: $99/year Apple Developer Program ([guide](https://docs.flutter.dev/deployment/ios)).
+- **F-Droid**: free. The app has no proprietary dependencies.
+
+## Project layout
+
+```
+lib/
+  main.dart                     app and theme
+  models/host.dart              saved host profile and quick-connect parsing
+  services/store.dart           secure storage of hosts and trusted host keys
+  services/keys.dart            Ed25519 key generation and public-key export
+  screens/host_list_screen.dart host list, quick connect
+  screens/host_edit_screen.dart add/edit host, key tools
+  screens/terminal_screen.dart  SSH connection, host-key checks, terminal
+  screens/known_hosts_screen.dart
+  widgets/extra_keys.dart       Esc/Tab/Ctrl/Alt/arrows row
+tool/setup_platforms.py         creates android/ and ios/
+.github/workflows/build.yml     CI: tests, APK, unsigned IPA
+```
+
+## License
+
+MIT

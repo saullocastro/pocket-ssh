@@ -1,0 +1,32 @@
+import 'dart:convert';
+
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+
+import '../models/host.dart';
+
+/// Everything is kept in the platform's secure storage: the iOS Keychain
+/// and, on Android, values encrypted with a key held in the Android Keystore.
+class Store {
+  static const _storage = FlutterSecureStorage();
+  static const _hostsKey = 'hosts_v1';
+  static const _knownHostsKey = 'known_hosts_v1';
+
+  static Future<List<Host>> loadHosts() async {
+    final raw = await _storage.read(key: _hostsKey);
+    if (raw == null || raw.isEmpty) return [];
+    final list = jsonDecode(raw) as List<dynamic>;
+    return list.map((e) => Host.fromJson(e as Map<String, dynamic>)).toList();
+  }
+
+  static Future<void> saveHosts(List<Host> hosts) => _storage.write(
+        key: _hostsKey,
+        value: jsonEncode(hosts.map((h) => h.toJson()).toList()),
+      );
+
+  /// OpenSSH `known_hosts` text of the host keys the user has accepted.
+  static Future<String> loadKnownHosts() async =>
+      await _storage.read(key: _knownHostsKey) ?? '';
+
+  static Future<void> saveKnownHosts(String text) =>
+      _storage.write(key: _knownHostsKey, value: text);
+}

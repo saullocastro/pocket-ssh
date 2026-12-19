@@ -1,0 +1,47 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:pocket_ssh/models/host.dart';
+import 'package:pocket_ssh/services/keys.dart';
+
+void main() {
+  group('Host.parseQuick', () {
+    test('user@host', () {
+      final h = Host.parseQuick('pi@raspberrypi.local')!;
+      expect(h.username, 'pi');
+      expect(h.hostname, 'raspberrypi.local');
+      expect(h.port, 22);
+    });
+
+    test('user@host:port', () {
+      final h = Host.parseQuick('root@10.0.0.5:2222')!;
+      expect(h.hostname, '10.0.0.5');
+      expect(h.port, 2222);
+    });
+
+    test('IPv6 in brackets', () {
+      final h = Host.parseQuick('me@[fe80::1]:2200')!;
+      expect(h.hostname, 'fe80::1');
+      expect(h.port, 2200);
+    });
+
+    test('rejects bad input', () {
+      expect(Host.parseQuick('nohost'), isNull);
+      expect(Host.parseQuick('@host'), isNull);
+      expect(Host.parseQuick('u@host:99999'), isNull);
+    });
+  });
+
+  test('Host JSON round trip', () {
+    final h = Host(hostname: 'example.org', username: 'ana', port: 2022, auth: AuthMethod.key, privateKey: 'k');
+    final back = Host.fromJson(h.toJson());
+    expect(back.id, h.id);
+    expect(back.port, 2022);
+    expect(back.auth, AuthMethod.key);
+  });
+
+  test('generated Ed25519 key reads back to the same public key', () {
+    final key = generateEd25519(comment: 'test');
+    expect(key.privatePem, contains('BEGIN OPENSSH PRIVATE KEY'));
+    expect(key.publicLine, startsWith('ssh-ed25519 '));
+    expect(publicLineFromPem(key.privatePem), key.publicLine);
+  });
+}
