@@ -14,6 +14,7 @@ One Flutter codebase, no ads, no accounts, no tracking: everything stays on your
 - **Built for long-running sessions in zellij, tmux or screen**:
   - A per-host **startup command** with one-tap presets, so every login lands back in your session (`zellij attach --create main`).
   - **Automatic reconnection** when the network drops and when you return to the app, which then re-attaches through the startup command.
+  - **Keep screen on**, a per-host option (also in the terminal's ⋮ menu), so the screen stays awake while you watch a session.
 - **Compose bar** for writing to command-line agents such as Claude Code. It's a normal text box with autocorrect and voice dictation. A multi-line message goes in as one paste, followed by Enter. Hold the send button to insert the text without Enter.
 - The phone **vibrates on the terminal bell**, for example when an agent is waiting for you.
 - Copy and paste, and a font size remembered for each host.
@@ -37,7 +38,7 @@ Apple only allows apps that are signed. These are the free ways to sign it:
 
 ## Build it yourself
 
-You need the [Flutter SDK](https://docs.flutter.dev/get-started/install) 3.24 or newer and Python 3. For Android you also need Android Studio (or the Android SDK). For iPhone you need a Mac with Xcode.
+You need the [Flutter SDK](https://docs.flutter.dev/get-started/install) 3.38 or newer (CI uses 3.50.3) and Python 3. For Android you also need Android Studio (or the Android SDK). For iPhone you need a Mac with Xcode.
 
 ```bash
 git clone https://github.com/saullocastro/pocket-ssh.git
@@ -78,15 +79,15 @@ The use this app was designed around is checking in on Claude agents running in 
   - **⇧Tab** switches modes.
   - **Ctrl** then **C** cancels.
 - **Use zellij keys:** tap **Ctrl** and then a letter, for example **Ctrl** then **p** for pane mode or **Ctrl** then **t** for tab mode. Tap **Alt** and then an arrow to move between panes. Swiping the terminal scrolls the zellij pane.
+- **Watch an agent work:** turn on *Keep screen on* for the host, or in the ⋮ menu of the terminal, so the phone doesn't lock while you read along.
 - **Get notified:** to make your phone vibrate when an agent needs you, set Claude Code's notifications to the terminal bell. Run `/config` and set the notification channel to `terminal_bell`.
 
-**Note:** iOS pauses apps in the background, so the connection usually drops a little after you switch away. When you come back, press Enter to reconnect. To keep your work running, use `tmux` or `screen` on the server.
+**Note:** iOS pauses apps in the background, so the connection usually drops a little after you switch away. When you come back, the app reconnects by itself (with *Reconnect automatically* on), or press Enter. To keep your work running, use zellij, tmux or screen on the server.
 
 ## Roadmap
 
 - File transfer over SFTP. The SSH library already supports it.
 - Several connections open at the same time.
-- An option to keep the screen on while watching a session.
 
 ## Publishing (optional)
 
@@ -107,9 +108,16 @@ lib/
   screens/terminal_screen.dart  SSH connection, host-key checks, terminal
   screens/known_hosts_screen.dart
   widgets/extra_keys.dart       Esc/Tab/Ctrl/Alt/arrows row
+  version.dart                  version shown in the About dialog
 tool/setup_platforms.py         creates android/ and ios/
-.github/workflows/build.yml     CI: tests, APK, unsigned IPA
+tool/release_notes.py           release notes from CHANGELOG.md
+.github/workflows/build.yml     CI: tests, APK, unsigned IPA, releases
+CHANGELOG.md                    what changed in each version
 ```
+
+### Releasing
+A version bump on `main` is the release. Bump `version:` in `pubspec.yaml`, `lib/version.dart` and `CITATION.cff`, add a `## X.Y.Z (date)` section at the top of `CHANGELOG.md`, and push to `main` (a test checks that these agree).
+CI then builds both apps, creates the tag `vX.Y.Z` and publishes the GitHub Release with `pocket-ssh.apk`, `pocket-ssh-unsigned.ipa` and `SHA256SUMS.txt`.
 
 ## Authors
 

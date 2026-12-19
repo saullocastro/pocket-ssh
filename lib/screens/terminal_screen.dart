@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:dartssh2/dartssh2.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:xterm/xterm.dart';
 
 import '../models/host.dart';
@@ -14,6 +15,18 @@ import '../widgets/extra_keys.dart';
 enum _Status { connecting, connected, closed }
 
 enum _KeyChoice { cancel, once, save }
+
+/// Whether the screen should be kept on: the option is on, the app is
+/// visible (in front, or beside another app in split screen), and the
+/// session is open or about to reconnect by itself. Once the session has
+/// ended for good the phone may sleep again.
+bool screenShouldStayOn({
+  required bool option,
+  required bool visible,
+  required bool sessionOpen,
+  required bool reconnectPending,
+}) =>
+    option && visible && (sessionOpen || reconnectPending);
 
 class _Cancelled implements Exception {
   const _Cancelled();
@@ -53,6 +66,7 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
   bool _loggedInOnce = false; // a login worked on this screen, so retrying makes sense
   bool _userClosed = false; // the user chose Disconnect
   bool _foreground = true;
+  bool _visible = true; // resumed, or inactive but on screen (split screen)
   int _retries = 0;
   Timer? _retryTimer;
   static const _retryDelays = [2, 4, 8, 15, 30, 30];
@@ -60,6 +74,11 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
   // Compose bar: a normal text field (autocorrect, dictation) whose text is
   // sent to the terminal as one paste, then Enter.
   bool _composeOpen = false;
+
+  // Keep the screen on (per-host option, also switchable from the menu).
+  late bool _keepScreenOn = widget.host.keepScreenOn;
+  bool _wakelockOn = false;
+
   final _compose = TextEditingController();
   final _composeFocus = FocusNode();
 
@@ -113,8 +132,10 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _foreground = state == AppLifecycleState.resumed;
+    _visible = _foreground || state == AppLifecycleState.inactive;
     if (!_foreground) {
       _retryTimer?.cancel();
+      _syncWakelock();
       return;
     }
     // Phones often drop the connection while the app is in the background
@@ -125,6 +146,32 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
     } else if (_status == _Status.connected) {
       _checkAlive();
     }
+    _syncWakelock();
+  }
+
+  /// Turns the platform's keep-screen-on flag on or off to match the
+  /// current state. Called whenever the status, the app's foreground state
+  /// or the option changes.
+  void _syncWakelock() {
+    final want = mounted &&
+        screenShouldStayOn(
+          option: _keepScreenOn,
+          visible: _visible,
+          sessionOpen: _status != _Status.closed,
+          reconnectPending: _retryTimer?.isActive ?? false,
+        );
+    if (want == _wakelockOn) return;
+    _wakelockOn = want;
+    WakelockPlus.toggle(enable: want).catchError((Object _) {});
+  }
+
+  void _toggleKeepScreenOn() {
+    setState(() => _keepScreenOn = !_keepScreenOn);
+    _syncWakelock();
+    // Remember it for this host (quick connections aren't saved).
+    h.keepScreenOn = _keepScreenOn;
+    Store.updateHost(h).catchError((Object _) {});
+    _snack(_keepScreenOn ? 'The screen stays on while connected to this host' : 'The screen may turn off again');
   }
 
   /// After a while in the background the connection may be dead without
@@ -150,6 +197,7 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _retryTimer?.cancel();
+    if (_wakelockOn) WakelockPlus.disable().catchError((Object _) {});
     _compose.dispose();
     _composeFocus.dispose();
     _generation++;
@@ -168,6 +216,7 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
     _userClosed = false;
     _savedPasswordTried = false;
     setState(() => _status = _Status.connecting);
+    _syncWakelock();
     _write('\x1b[90mConnecting to ${h.hostname}:${h.port}…\x1b[0m\r\n');
 
     SSHClient? client;
@@ -274,6 +323,7 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
     } else {
       _write('\x1b[90mPress Enter or tap ⟳ to reconnect.\x1b[0m\r\n');
     }
+    _syncWakelock();
   }
 
   void _disconnect() {
@@ -285,6 +335,7 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
     _session = null;
     _client = null;
     if (mounted) setState(() => _status = _Status.closed);
+    _syncWakelock();
   }
 
   String _describe(Object e) {
@@ -734,6 +785,8 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
                     _setFontSize(_fontSize + 1);
                   case 'smaller':
                     _setFontSize(_fontSize - 1);
+                  case 'screen':
+                    _toggleKeepScreenOn();
                   case 'disconnect':
                     _disconnect();
                     _write('\r\n\x1b[90mDisconnected.\x1b[0m\r\n');
@@ -744,6 +797,11 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
                 const PopupMenuItem(value: 'copy', child: Text('Copy selection')),
                 const PopupMenuItem(value: 'bigger', child: Text('Larger text')),
                 const PopupMenuItem(value: 'smaller', child: Text('Smaller text')),
+                CheckedPopupMenuItem(
+                  value: 'screen',
+                  checked: _keepScreenOn,
+                  child: const Text('Keep screen on'),
+                ),
                 if (_status != _Status.closed)
                   const PopupMenuItem(value: 'disconnect', child: Text('Disconnect')),
               ],

@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pocket_ssh/models/host.dart';
+import 'package:pocket_ssh/screens/terminal_screen.dart';
 import 'package:pocket_ssh/services/keys.dart';
 
 void main() {
@@ -38,6 +39,10 @@ void main() {
     expect(back.auth, AuthMethod.key);
     expect(back.startupCommand, '');
     expect(back.autoReconnect, isTrue);
+    expect(back.keepScreenOn, isFalse);
+    h.keepScreenOn = true;
+    expect(Host.fromJson(h.toJson()).keepScreenOn, isTrue);
+    expect(h.copy().keepScreenOn, isTrue);
   });
 
   test('older saved hosts without the new fields still load', () {
@@ -45,6 +50,18 @@ void main() {
     expect(h.port, 22);
     expect(h.startupCommand, '');
     expect(h.autoReconnect, isTrue);
+    expect(h.keepScreenOn, isFalse);
+  });
+
+  group('screenShouldStayOn', () {
+    bool on({bool option = true, bool visible = true, bool open = true, bool retry = false}) =>
+        screenShouldStayOn(option: option, visible: visible, sessionOpen: open, reconnectPending: retry);
+
+    test('on while the session is open', () => expect(on(), isTrue));
+    test('on while waiting to reconnect', () => expect(on(open: false, retry: true), isTrue));
+    test('off when the option is off', () => expect(on(option: false), isFalse));
+    test('off in the background', () => expect(on(visible: false), isFalse));
+    test('off once the session has ended for good', () => expect(on(open: false), isFalse));
   });
 
   test('generated Ed25519 key reads back to the same public key', () {

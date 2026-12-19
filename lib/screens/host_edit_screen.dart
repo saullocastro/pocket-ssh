@@ -24,6 +24,7 @@ class _HostEditScreenState extends State<HostEditScreen> {
   late final _passphrase = TextEditingController(text: widget.host?.passphrase ?? '');
   late final _startup = TextEditingController(text: widget.host?.startupCommand ?? '');
   late bool _autoReconnect = widget.host?.autoReconnect ?? true;
+  late bool _keepScreenOn = widget.host?.keepScreenOn ?? false;
 
   late AuthMethod _auth = widget.host?.auth ?? AuthMethod.password;
   late bool _savePassword = widget.host?.password != null;
@@ -50,10 +51,13 @@ class _HostEditScreenState extends State<HostEditScreen> {
       username: _username.text.trim(),
       auth: _auth,
       password: _auth == AuthMethod.password && _savePassword ? _password.text : null,
-      privateKey: _auth == AuthMethod.key ? _key.text.trim() : null,
-      passphrase: _auth == AuthMethod.key && _passphrase.text.isNotEmpty ? _passphrase.text : null,
+      // Keep the key even when password login is chosen: a generated key
+      // can't be made again once its public half is on a server.
+      privateKey: _key.text.trim().isEmpty ? null : _key.text.trim(),
+      passphrase: _passphrase.text.isNotEmpty ? _passphrase.text : null,
       startupCommand: _startup.text.trim(),
       autoReconnect: _autoReconnect,
+      keepScreenOn: _keepScreenOn,
     );
     Navigator.pop(context, host);
   }
@@ -223,6 +227,13 @@ class _HostEditScreenState extends State<HostEditScreen> {
               value: _autoReconnect,
               onChanged: (v) => setState(() => _autoReconnect = v),
             ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Keep screen on'),
+              subtitle: const Text('While the session is open and the app is in front'),
+              value: _keepScreenOn,
+              onChanged: (v) => setState(() => _keepScreenOn = v),
+            ),
             const SizedBox(height: 8),
             SegmentedButton<AuthMethod>(
               segments: const [
@@ -241,6 +252,15 @@ class _HostEditScreenState extends State<HostEditScreen> {
                 value: _savePassword,
                 onChanged: (v) => setState(() => _savePassword = v),
               ),
+              if (_key.text.trim().isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: Text(
+                    'A private key is also saved for this host. To change or '
+                    'remove it, choose Private key.',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ),
               if (_savePassword)
                 TextFormField(
                   controller: _password,

@@ -14,6 +14,7 @@ class Host {
     this.passphrase,
     this.startupCommand = '',
     this.autoReconnect = true,
+    this.keepScreenOn = false,
   }) : id = id ?? DateTime.now().microsecondsSinceEpoch.toString();
 
   final String id;
@@ -39,6 +40,10 @@ class Host {
   /// the app), as long as the last login worked.
   bool autoReconnect;
 
+  /// Keep the phone's screen from turning off while a session with this
+  /// host is open on screen (connected, or reconnecting by itself).
+  bool keepScreenOn;
+
   String get title => label.trim().isNotEmpty ? label.trim() : '$username@$hostname';
 
   String get address => port == 22 ? '$username@$hostname' : '$username@$hostname:$port';
@@ -55,6 +60,7 @@ class Host {
         passphrase: passphrase,
         startupCommand: startupCommand,
         autoReconnect: autoReconnect,
+        keepScreenOn: keepScreenOn,
       );
 
   Map<String, dynamic> toJson() => {
@@ -69,6 +75,7 @@ class Host {
         'passphrase': passphrase,
         'startupCommand': startupCommand,
         'autoReconnect': autoReconnect,
+        'keepScreenOn': keepScreenOn,
       };
 
   factory Host.fromJson(Map<String, dynamic> j) => Host(
@@ -86,6 +93,7 @@ class Host {
         passphrase: j['passphrase'] as String?,
         startupCommand: (j['startupCommand'] as String?) ?? '',
         autoReconnect: (j['autoReconnect'] as bool?) ?? true,
+        keepScreenOn: (j['keepScreenOn'] as bool?) ?? false,
       );
 
   /// Parses quick-connect text such as `user@host`, `user@host:2222`
