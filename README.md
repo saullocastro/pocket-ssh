@@ -38,7 +38,7 @@ Apple only allows apps that are signed. These are the free ways to sign it:
 
 ## Build it yourself
 
-You need the [Flutter SDK](https://docs.flutter.dev/get-started/install) 3.38 or newer (CI uses 3.50.3) and Python 3. For Android you also need Android Studio (or the Android SDK). For iPhone you need a Mac with Xcode.
+You need the [Flutter SDK](https://docs.flutter.dev/get-started/install) 3.47 or newer (CI uses 3.50.3) and Python 3. For Android you also need Android Studio (or the Android SDK). For iPhone you need a Mac with Xcode.
 
 ```bash
 git clone https://github.com/saullocastro/pocket-ssh.git

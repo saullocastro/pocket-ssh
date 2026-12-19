@@ -4,12 +4,14 @@ publish_to: 'none'
 version: 1.2.0+3
 
 environment:
-  sdk: '>=3.10.0 <4.0.0'
-  flutter: '>=3.38.0'
+  sdk: '>=3.13.0 <4.0.0'
+  flutter: '>=3.47.0'
 
 dependencies:
   flutter:
     sdk: flutter
+  # Material Design widgets (moved out of the Flutter SDK in 3.47).
+  material_ui: ^1.14.0
   # Pure-Dart SSH client (no native code, works the same on Android and iOS).
   dartssh2: ^4.5.0
   # Terminal emulator widget (VT100/xterm). Pinned to a known commit of the
