@@ -252,6 +252,15 @@ class _HostEditScreenState extends State<HostEditScreen> {
                 value: _savePassword,
                 onChanged: (v) => setState(() => _savePassword = v),
               ),
+              if (_key.text.trim().isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: Text(
+                    'A private key is also saved for this host. To change or '
+                    'remove it, choose Private key.',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ),
               if (_savePassword)
                 TextFormField(
                   controller: _password,

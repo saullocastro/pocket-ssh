@@ -6,7 +6,12 @@ import 'package:pocket_ssh/version.dart';
 /// The version lives in pubspec.yaml; everything that repeats it must agree.
 void main() {
   final pubspec = File('pubspec.yaml').readAsStringSync();
-  final version = RegExp(r'^version:\s*([0-9.]+)\+\d+', multiLine: true).firstMatch(pubspec)!.group(1)!;
+  final match = RegExp(r'''^version:\s*["']?([0-9]+\.[0-9]+\.[0-9]+)''', multiLine: true).firstMatch(pubspec);
+  final version = match?.group(1) ?? '(no version in pubspec.yaml)';
+
+  test('pubspec.yaml has a version X.Y.Z', () {
+    expect(match, isNotNull);
+  });
 
   test('About dialog shows the pubspec version', () {
     expect(appVersion, version);

@@ -16,16 +16,17 @@ enum _Status { connecting, connected, closed }
 
 enum _KeyChoice { cancel, once, save }
 
-/// Whether the screen should be kept on: the option is on, the app is in
-/// front, and the session is open or about to reconnect by itself. Once the
-/// session has ended for good the phone may sleep again.
+/// Whether the screen should be kept on: the option is on, the app is
+/// visible (in front, or beside another app in split screen), and the
+/// session is open or about to reconnect by itself. Once the session has
+/// ended for good the phone may sleep again.
 bool screenShouldStayOn({
   required bool option,
-  required bool foreground,
+  required bool visible,
   required bool sessionOpen,
   required bool reconnectPending,
 }) =>
-    option && foreground && (sessionOpen || reconnectPending);
+    option && visible && (sessionOpen || reconnectPending);
 
 class _Cancelled implements Exception {
   const _Cancelled();
@@ -65,6 +66,7 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
   bool _loggedInOnce = false; // a login worked on this screen, so retrying makes sense
   bool _userClosed = false; // the user chose Disconnect
   bool _foreground = true;
+  bool _visible = true; // resumed, or inactive but on screen (split screen)
   int _retries = 0;
   Timer? _retryTimer;
   static const _retryDelays = [2, 4, 8, 15, 30, 30];
@@ -130,6 +132,7 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _foreground = state == AppLifecycleState.resumed;
+    _visible = _foreground || state == AppLifecycleState.inactive;
     if (!_foreground) {
       _retryTimer?.cancel();
       _syncWakelock();
@@ -153,7 +156,7 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
     final want = mounted &&
         screenShouldStayOn(
           option: _keepScreenOn,
-          foreground: _foreground,
+          visible: _visible,
           sessionOpen: _status != _Status.closed,
           reconnectPending: _retryTimer?.isActive ?? false,
         );
