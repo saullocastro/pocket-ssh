@@ -91,6 +91,11 @@ jobs:
         run: python3 tool/setup_platforms.py
       - run: flutter pub get
       - run: flutter analyze --no-fatal-infos --no-fatal-warnings
+      - name: SFTP test server (asyncssh)
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet asyncssh==2.25.0
+          echo "POCKET_SSH_TEST_PYTHON=$RUNNER_TEMP/venv/bin/python" >> "$GITHUB_ENV"
       - run: flutter test
       - name: Build APK
         run: flutter build apk --release

@@ -11,6 +11,7 @@ import 'package:xterm/xterm.dart';
 import '../models/host.dart';
 import '../services/store.dart';
 import '../widgets/extra_keys.dart';
+import 'sftp_screen.dart';
 
 enum _Status { connecting, connected, closed }
 
@@ -33,9 +34,12 @@ class _Cancelled implements Exception {
 }
 
 class TerminalScreen extends StatefulWidget {
-  const TerminalScreen({super.key, required this.host});
+  const TerminalScreen({super.key, required this.host, this.openFiles = false});
 
   final Host host;
+
+  /// Open the file browser as soon as the first login works.
+  final bool openFiles;
 
   @override
   State<TerminalScreen> createState() => _TerminalScreenState();
@@ -151,8 +155,9 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
 
   /// Turns the platform's keep-screen-on flag on or off to match the
   /// current state. Called whenever the status, the app's foreground state
-  /// or the option changes.
-  void _syncWakelock() {
+  /// or the option changes. [force] sets it even if it seems unchanged
+  /// (after a file transfer has held the screen on by itself).
+  void _syncWakelock({bool force = false}) {
     final want = mounted &&
         screenShouldStayOn(
           option: _keepScreenOn,
@@ -160,9 +165,22 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
           sessionOpen: _status != _Status.closed,
           reconnectPending: _retryTimer?.isActive ?? false,
         );
-    if (want == _wakelockOn) return;
+    if (want == _wakelockOn && !force) return;
     _wakelockOn = want;
     WakelockPlus.toggle(enable: want).catchError((Object _) {});
+  }
+
+  bool _openedFiles = false;
+
+  void _openFiles() {
+    Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (_) => SftpScreen(
+        hostId: h.id,
+        hostTitle: h.title,
+        client: () => _status == _Status.connected ? _client : null,
+        onTransferEnd: () => _syncWakelock(force: true),
+      ),
+    ));
   }
 
   void _toggleKeepScreenOn() {
@@ -270,6 +288,10 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
       _session = session;
       _retries = 0;
       setState(() => _status = _Status.connected);
+      if (widget.openFiles && !_openedFiles) {
+        _openedFiles = true;
+        _openFiles();
+      }
       (_composeOpen ? _composeFocus : _focus).requestFocus();
 
       const decoder = Utf8Decoder(allowMalformed: true);
@@ -787,12 +809,16 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
                     _setFontSize(_fontSize - 1);
                   case 'screen':
                     _toggleKeepScreenOn();
+                  case 'files':
+                    _openFiles();
                   case 'disconnect':
                     _disconnect();
                     _write('\r\n\x1b[90mDisconnected.\x1b[0m\r\n');
                 }
               },
               itemBuilder: (_) => [
+                if (_status == _Status.connected)
+                  const PopupMenuItem(value: 'files', child: Text('Files (SFTP)')),
                 const PopupMenuItem(value: 'paste', child: Text('Paste')),
                 const PopupMenuItem(value: 'copy', child: Text('Copy selection')),
                 const PopupMenuItem(value: 'bigger', child: Text('Larger text')),

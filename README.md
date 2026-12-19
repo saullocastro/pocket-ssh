@@ -15,6 +15,7 @@ One Flutter codebase, no ads, no accounts, no tracking: everything stays on your
   - A per-host **startup command** with one-tap presets, so every login lands back in your session (`zellij attach --create main`).
   - **Automatic reconnection** when the network drops and when you return to the app, which then re-attaches through the startup command.
   - **Keep screen on**, a per-host option (also in the terminal's ⋮ menu), so the screen stays awake while you watch a session.
+- **Files over SFTP**: browse the server's folders, upload from the phone, download to the phone or share, rename, delete, new folder, and *Copy path* to paste into a message to an agent. Uses the terminal's connection, so there is no second login.
 - **Compose bar** for writing to command-line agents such as Claude Code. It's a normal text box with autocorrect and voice dictation. A multi-line message goes in as one paste, followed by Enter. Hold the send button to insert the text without Enter.
 - The phone **vibrates on the terminal bell**, for example when an agent is waiting for you.
 - Copy and paste, and a font size remembered for each host.
@@ -56,6 +57,8 @@ flutter build ios --release       # iPhone (then archive/sign in Xcode)
 - It sets the app name to "Pocket SSH".
 - It adds the iOS local-network permission text, which you need for servers on your LAN.
 
+Tests: `flutter test`. The SFTP tests also run against a local SSH server when `POCKET_SSH_TEST_PYTHON` points to a Python that has [asyncssh](https://pypi.org/project/asyncssh/), for example `python3 -m venv .venv && .venv/bin/pip install asyncssh && POCKET_SSH_TEST_PYTHON=.venv/bin/python flutter test`.
+
 ## Using it
 
 1. Tap **Add host**. Fill in the host name or IP, the port and the username, then choose **Password** or **Private key**.
@@ -80,13 +83,13 @@ The use this app was designed around is checking in on Claude agents running in 
   - **Ctrl** then **C** cancels.
 - **Use zellij keys:** tap **Ctrl** and then a letter, for example **Ctrl** then **p** for pane mode or **Ctrl** then **t** for tab mode. Tap **Alt** and then an arrow to move between panes. Swiping the terminal scrolls the zellij pane.
 - **Watch an agent work:** turn on *Keep screen on* for the host, or in the ⋮ menu of the terminal, so the phone doesn't lock while you read along.
+- **Hand files to an agent:** in the terminal's ⋮ menu choose *Files (SFTP)*, open the folder, tap **Upload**, then **Copy path** in the snackbar and paste it into your message. To fetch a result, tap the file and choose *Download to phone* (Android) or *Save or share…* (iPhone).
 - **Get notified:** to make your phone vibrate when an agent needs you, set Claude Code's notifications to the terminal bell. Run `/config` and set the notification channel to `terminal_bell`.
 
 **Note:** iOS pauses apps in the background, so the connection usually drops a little after you switch away. When you come back, the app reconnects by itself (with *Reconnect automatically* on), or press Enter. To keep your work running, use zellij, tmux or screen on the server.
 
 ## Roadmap
 
-- File transfer over SFTP. The SSH library already supports it.
 - Several connections open at the same time.
 
 ## Publishing (optional)
@@ -107,6 +110,8 @@ lib/
   screens/host_edit_screen.dart add/edit host, key tools
   screens/terminal_screen.dart  SSH connection, host-key checks, terminal
   screens/known_hosts_screen.dart
+  screens/sftp_screen.dart      file browser and transfers
+  services/remote_files.dart    SFTP operations, paths, progress
   widgets/extra_keys.dart       Esc/Tab/Ctrl/Alt/arrows row
   version.dart                  version shown in the About dialog
 tool/setup_platforms.py         creates android/ and ios/
