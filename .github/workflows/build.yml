@@ -1,5 +1,10 @@
 name: Build
 
+# Releases: when a push to main carries a version (pubspec.yaml) that has no
+# tag yet AND a notes file release-notes/<version>.md exists, this workflow
+# builds both apps, creates the annotated tag v<version> and publishes the
+# GitHub Release with both files. Pushing a v* tag by hand also releases.
+
 on:
   push:
     branches: [main]
@@ -10,8 +15,41 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      tag: ${{ steps.v.outputs.tag }}
+      release: ${{ steps.v.outputs.release }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        run: |
+          version=$(sed -n 's/^version: *\([^+ ]*\).*/\1/p' pubspec.yaml)
+          tag="v$version"
+          release=false
+          if [ "$GITHUB_REF" = "refs/tags/$tag" ]; then
+            release=true
+          elif [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/main ] \
+               && [ -f "release-notes/$version.md" ] \
+               && ! git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
+            release=true
+          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            echo "::error::Tag ${GITHUB_REF#refs/tags/} does not match pubspec.yaml version $version"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+          echo "version=$version tag=$tag release=$release"
+
   android:
+    needs: version
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -36,16 +74,12 @@ jobs:
         with:
           name: pocket-ssh-android
           path: pocket-ssh.apk
-      - name: Attach to release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: pocket-ssh.apk
 
   # macOS runners use more of the free Actions minutes, so the iPhone build
-  # runs only for version tags and when started by hand.
+  # runs only for releases and when started by hand.
   ios:
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    needs: version
+    if: needs.version.outputs.release == 'true' || github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -67,8 +101,41 @@ jobs:
         with:
           name: pocket-ssh-ios-unsigned
           path: pocket-ssh-unsigned.ipa
-      - name: Attach to release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+
+  release:
+    needs: [version, android, ios]
+    if: needs.version.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      TAG: ${{ needs.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create annotated tag
+        if: github.ref == 'refs/heads/main'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$TAG" -m "Pocket SSH $VERSION" "$GITHUB_SHA"
+          git push origin "refs/tags/$TAG"
+      - name: Release notes
+        run: |
+          if [ -f "release-notes/$VERSION.md" ]; then
+            cp "release-notes/$VERSION.md" notes.md
+          else
+            echo "Pocket SSH $VERSION" > notes.md
+          fi
+      - uses: actions/download-artifact@v4
         with:
-          files: pocket-ssh-unsigned.ipa
+          path: dist
+          merge-multiple: true
+      - run: ls -l dist
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG }}
+          name: Pocket SSH ${{ env.VERSION }}
+          body_path: notes.md
+          files: |
+            dist/pocket-ssh.apk
+            dist/pocket-ssh-unsigned.ipa
+          fail_on_unmatched_files: true

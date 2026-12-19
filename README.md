@@ -24,15 +24,15 @@ Built on [dartssh2](https://pub.dev/packages/dartssh2) (a pure-Dart SSH client) 
 ## Get the app
 
 ### Android: ready-made APK
-Every push to `main` builds an APK in GitHub Actions: open **Actions → Build → latest run → Artifacts → pocket-ssh-android**.
-Version tags (`v1.0.0`, …) also attach `pocket-ssh.apk` to a GitHub Release.
-Copy it to your phone and open it. Android asks you to allow installs from that source.
+Download `pocket-ssh.apk` from the [latest release](https://github.com/saullocastro/pocket-ssh/releases/latest) ([direct link](https://github.com/saullocastro/pocket-ssh/releases/latest/download/pocket-ssh.apk)).
+Every push to `main` also builds an APK in GitHub Actions: open **Actions → Build → latest run → Artifacts → pocket-ssh-android**.
+Open the APK on your phone. Android asks you to allow installs from that source.
 
 ### iPhone
 Apple only allows apps that are signed. These are the free ways to sign it:
 
 1. **With a Mac (free Apple ID)**: build it yourself, as described below, and run it on your iPhone from Xcode. A free Apple ID signs the app for 7 days. After that, run it again from Xcode.
-2. **Without a Mac**: download `pocket-ssh-ios-unsigned` from Actions. Run the workflow by hand under **Actions → Build → Run workflow**, or take it from a tagged release. Then sideload it with a tool such as AltStore or Sideloadly, which signs it with your free Apple ID (also 7 days).
+2. **Without a Mac**: download `pocket-ssh-unsigned.ipa` from the [latest release](https://github.com/saullocastro/pocket-ssh/releases/latest), or run the workflow by hand under **Actions → Build → Run workflow** and take `pocket-ssh-ios-unsigned` from its artifacts. Then sideload it with a tool such as AltStore or Sideloadly, which signs it with your free Apple ID (also 7 days).
 3. **App Store / TestFlight**: requires an Apple Developer account ($99/year). See *Publishing* below.
 
 ## Build it yourself
