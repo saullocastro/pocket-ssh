@@ -2,6 +2,11 @@
 
 Newest first. Each `## X.Y.Z (date)` section becomes the notes of the GitHub Release for `vX.Y.Z`.
 
+## Unreleased
+
+- Uses Flutter's `material_ui` package for the Material widgets, in place of the deprecated `package:flutter/material.dart`. Nothing changes on screen.
+- Widget tests of the host list, About dialog, host form and terminal view.
+
 ## 1.2.0 (2026-12-19)
 
 - **Keep screen on**: a per-host option, also in the terminal's ⋮ menu. While it is on, the screen stays awake as long as the session is open or reconnecting by itself, so you can watch an agent work. It turns off again when the session ends or the app goes to the background.
