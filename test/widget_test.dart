@@ -36,6 +36,15 @@ void main() {
     expect(back.id, h.id);
     expect(back.port, 2022);
     expect(back.auth, AuthMethod.key);
+    expect(back.startupCommand, '');
+    expect(back.autoReconnect, isTrue);
+  });
+
+  test('older saved hosts without the new fields still load', () {
+    final h = Host.fromJson({'id': '1', 'hostname': 'h', 'username': 'u'});
+    expect(h.port, 22);
+    expect(h.startupCommand, '');
+    expect(h.autoReconnect, isTrue);
   });
 
   test('generated Ed25519 key reads back to the same public key', () {

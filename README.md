@@ -11,7 +11,12 @@ One Flutter codebase, no ads, no accounts, no tracking: everything stays on your
 - **Host key checks**: the app asks you to trust a server the first time you connect, and warns you loudly if the server's key changes later (possible man-in-the-middle). You can review and forget trusted keys.
 - **Full terminal** (xterm-256color): works with vim, htop, tmux, nano and mc. You also get colours, mouse support, scrollback, resizing and window titles.
 - **Extra keys row**: Esc, Tab, sticky **Ctrl** and **Alt**, arrows that repeat when held, Home, End, PgUp, PgDn, Del, F1–F12 and common symbols.
-- Copy and paste, adjustable font size, reconnect with Enter, and a keep-alive.
+- **Built for long-running sessions in zellij, tmux or screen**:
+  - A per-host **startup command** with one-tap presets, so every login lands back in your session (`zellij attach --create main`).
+  - **Automatic reconnection** when the network drops and when you return to the app, which then re-attaches through the startup command.
+- **Compose bar** for writing to command-line agents such as Claude Code. It's a normal text box with autocorrect and voice dictation. A multi-line message goes in as one paste, followed by Enter. Hold the send button to insert the text without Enter.
+- The phone **vibrates on the terminal bell**, for example when an agent is waiting for you.
+- Copy and paste, and a font size remembered for each host.
 - Secrets are kept in the **iOS Keychain** and, on Android, encrypted with a key held in the **Android Keystore**.
 
 Built on [dartssh2](https://pub.dev/packages/dartssh2) (a pure-Dart SSH client) and [xterm.dart](https://github.com/TerminalStudio/xterm.dart).
@@ -62,7 +67,26 @@ flutter build ios --release       # iPhone (then archive/sign in Xcode)
    - Tap **Ctrl** and then a letter for control keys, for example Ctrl then C.
    - Long-press to select text, then use the **⋮** menu to copy or paste.
 
+### With zellij and Claude agents
+
+The use this app was designed around is checking in on Claude agents running in zellij on remote computers, by text.
+
+- **Set up the host:** put `zellij attach --create main` in its *Startup command* (tap the **zellij** chip), and leave *Reconnect automatically* on. Every connection, including automatic reconnects, then lands back in the same zellij session.
+- **Make zellij fit a phone screen:** a compact layout leaves more room for the agent. Run this on the server: `zellij options --simplified-ui true --pane-frames false`. You can also add `simplified_ui true` and `pane_frames false` to `~/.config/zellij/config.kdl`.
+- **Talk to the agent:** open the compose bar with ✎ in the top bar. Type or dictate, then tap send. The extra-keys row has the keys Claude Code uses most:
+  - **Esc** interrupts the agent.
+  - **⇧Tab** switches modes.
+  - **Ctrl** then **C** cancels.
+- **Use zellij keys:** tap **Ctrl** and then a letter, for example **Ctrl** then **p** for pane mode or **Ctrl** then **t** for tab mode. Tap **Alt** and then an arrow to move between panes. Swiping the terminal scrolls the zellij pane.
+- **Get notified:** to make your phone vibrate when an agent needs you, set Claude Code's notifications to the terminal bell. Run `/config` and set the notification channel to `terminal_bell`.
+
 **Note:** iOS pauses apps in the background, so the connection usually drops a little after you switch away. When you come back, press Enter to reconnect. To keep your work running, use `tmux` or `screen` on the server.
+
+## Roadmap
+
+- File transfer over SFTP. The SSH library already supports it.
+- Several connections open at the same time.
+- An option to keep the screen on while watching a session.
 
 ## Publishing (optional)
 
@@ -86,6 +110,11 @@ lib/
 tool/setup_platforms.py         creates android/ and ios/
 .github/workflows/build.yml     CI: tests, APK, unsigned IPA
 ```
+
+## Authors
+
+- **Claude** (Anthropic): design and implementation.
+- **Saullo Castro**: conceptualisation and requirements definition.
 
 ## License
 

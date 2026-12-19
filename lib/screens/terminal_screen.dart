@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:dartssh2/dartssh2.dart';
 import 'package:flutter/material.dart';
@@ -29,7 +28,7 @@ class TerminalScreen extends StatefulWidget {
   State<TerminalScreen> createState() => _TerminalScreenState();
 }
 
-class _TerminalScreenState extends State<TerminalScreen> {
+class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObserver {
   final _terminal = Terminal(maxLines: 10000);
   final _controller = TerminalController();
   final _focus = FocusNode();
@@ -50,6 +49,20 @@ class _TerminalScreenState extends State<TerminalScreen> {
   /// Password typed in this session, reused when reconnecting.
   String? _typedPassword;
 
+  // Auto-reconnect state.
+  bool _loggedInOnce = false; // a login worked on this screen, so retrying makes sense
+  bool _userClosed = false; // the user chose Disconnect
+  bool _foreground = true;
+  int _retries = 0;
+  Timer? _retryTimer;
+  static const _retryDelays = [2, 4, 8, 15, 30, 30];
+
+  // Compose bar: a normal text field (autocorrect, dictation) whose text is
+  // sent to the terminal as one paste, then Enter.
+  bool _composeOpen = false;
+  final _compose = TextEditingController();
+  final _composeFocus = FocusNode();
+
   Host get h => widget.host;
 
   @override
@@ -64,11 +77,81 @@ class _TerminalScreenState extends State<TerminalScreen> {
     _terminal.onTitleChange = (t) {
       if (mounted) setState(() => _title = t.trim().isEmpty ? h.title : t.trim());
     };
+    // Programs ring the bell when they want attention (Claude Code can be set
+    // to do this when it is waiting for you).
+    _terminal.onBell = () => HapticFeedback.vibrate();
+    WidgetsBinding.instance.addObserver(this);
+    _loadPrefs();
     _connect();
   }
 
+  Future<void> _loadPrefs() async {
+    final size = double.tryParse(await Store.pref('font_${h.id}') ?? '');
+    final compose = await Store.pref('compose_open');
+    if (!mounted) return;
+    setState(() {
+      if (size != null) _fontSize = size;
+      _composeOpen = compose == 'true';
+    });
+  }
+
+  void _setFontSize(double size) {
+    setState(() => _fontSize = size.clamp(6, 32).toDouble());
+    Store.setPref('font_${h.id}', '$_fontSize');
+  }
+
+  void _toggleCompose() {
+    setState(() => _composeOpen = !_composeOpen);
+    Store.setPref('compose_open', '$_composeOpen');
+    if (_composeOpen) {
+      _composeFocus.requestFocus();
+    } else {
+      _focus.requestFocus();
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _foreground = state == AppLifecycleState.resumed;
+    if (!_foreground) {
+      _retryTimer?.cancel();
+      return;
+    }
+    // Phones often drop the connection while the app is in the background
+    // (iOS always does after a while). Pick up where we left off.
+    if (_status == _Status.closed && _canAutoReconnect) {
+      _retries = 0;
+      _connect();
+    } else if (_status == _Status.connected) {
+      _checkAlive();
+    }
+  }
+
+  /// After a while in the background the connection may be dead without
+  /// either side knowing yet. Ask the server for a reply, and treat silence
+  /// as a dropped connection rather than leaving a frozen screen.
+  Future<void> _checkAlive() async {
+    final gen = _generation;
+    final client = _client;
+    if (client == null) return;
+    try {
+      await client.ping().timeout(const Duration(seconds: 5));
+    } catch (_) {
+      if (gen != _generation) return;
+      client.close();
+      _retries = 0;
+      _onClosed(gen, 'The connection was lost while the app was in the background.');
+    }
+  }
+
+  bool get _canAutoReconnect => h.autoReconnect && _loggedInOnce && !_userClosed;
+
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _retryTimer?.cancel();
+    _compose.dispose();
+    _composeFocus.dispose();
     _generation++;
     _session?.close();
     _client?.close();
@@ -81,6 +164,8 @@ class _TerminalScreenState extends State<TerminalScreen> {
 
   Future<void> _connect() async {
     final gen = ++_generation;
+    _retryTimer?.cancel();
+    _userClosed = false;
     _savedPasswordTried = false;
     setState(() => _status = _Status.connecting);
     _write('\x1b[90mConnecting to ${h.hostname}:${h.port}…\x1b[0m\r\n');
@@ -120,6 +205,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
       _client = client;
 
       await client.authenticated;
+      _loggedInOnce = true;
       final session = await client.shell(
         pty: SSHPtyConfig(
           type: 'xterm-256color',
@@ -133,8 +219,9 @@ class _TerminalScreenState extends State<TerminalScreen> {
         return;
       }
       _session = session;
+      _retries = 0;
       setState(() => _status = _Status.connected);
-      _focus.requestFocus();
+      (_composeOpen ? _composeFocus : _focus).requestFocus();
 
       const decoder = Utf8Decoder(allowMalformed: true);
       session.stdout.cast<List<int>>().transform(decoder).listen(_terminal.write);
@@ -148,8 +235,19 @@ class _TerminalScreenState extends State<TerminalScreen> {
         (_) => _onClosed(gen, 'Connection closed.'),
         onError: (Object e) => _onClosed(gen, _describe(e), error: true),
       );
+
+      // E.g. `zellij attach --create main`: back into the same session
+      // after every reconnect.
+      final startup = h.startupCommand.trim();
+      if (startup.isNotEmpty) {
+        session.write(Uint8List.fromList(utf8.encode('$startup\r')));
+      }
     } catch (e) {
       client?.close();
+      // Retrying can't fix these, so don't reconnect by ourselves after them.
+      if (e is _Cancelled || e is SSHAuthError || e is SSHHostkeyError || e is SSHKeyDecodeError) {
+        _loggedInOnce = false;
+      }
       _onClosed(gen, _describe(e), error: true);
     }
   }
@@ -166,11 +264,21 @@ class _TerminalScreenState extends State<TerminalScreen> {
       _alt = false;
     });
     final color = error ? '31' : '90';
-    _write('\r\n\x1b[${color}m$message\x1b[0m\r\n'
-        '\x1b[90mPress Enter or tap ⟳ to reconnect.\x1b[0m\r\n');
+    _write('\r\n\x1b[${color}m$message\x1b[0m\r\n');
+    if (_canAutoReconnect && _foreground && _retries < _retryDelays.length) {
+      final delay = _retryDelays[_retries++];
+      _write('\x1b[90mReconnecting in $delay s… (press Enter to retry now)\x1b[0m\r\n');
+      _retryTimer = Timer(Duration(seconds: delay), () {
+        if (mounted && _status == _Status.closed && _canAutoReconnect) _connect();
+      });
+    } else {
+      _write('\x1b[90mPress Enter or tap ⟳ to reconnect.\x1b[0m\r\n');
+    }
   }
 
   void _disconnect() {
+    _userClosed = true;
+    _retryTimer?.cancel();
     _generation++;
     _session?.close();
     _client?.close();
@@ -333,6 +441,75 @@ class _TerminalScreenState extends State<TerminalScreen> {
       });
     }
     _terminal.keyInput(key, ctrl: ctrl, alt: alt);
+  }
+
+  Future<void> _sendCompose({bool enter = true}) async {
+    final text = _compose.text.replaceAll('\r\n', '\n');
+    if (_session == null) {
+      _snack('Not connected');
+      return;
+    }
+    if (text.isNotEmpty) {
+      // As a paste, so a multi-line message arrives as one message in
+      // programs that support bracketed paste (Claude Code, shells, editors).
+      _terminal.paste(text);
+      _compose.clear();
+      if (enter) await Future<void>.delayed(const Duration(milliseconds: 120));
+    }
+    if (enter) _terminal.textInput('\r');
+  }
+
+  Widget _composeBar() {
+    return Material(
+      color: const Color(0xFF1E1E1E),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(8, 6, 4, 2),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            Expanded(
+              child: TextField(
+                controller: _compose,
+                focusNode: _composeFocus,
+                minLines: 1,
+                maxLines: 6,
+                keyboardType: TextInputType.multiline,
+                textCapitalization: TextCapitalization.sentences,
+                style: const TextStyle(color: Colors.white, fontSize: 15),
+                cursorColor: Colors.greenAccent,
+                decoration: InputDecoration(
+                  isDense: true,
+                  hintText: 'Write a message…',
+                  hintStyle: const TextStyle(color: Colors.white38),
+                  filled: true,
+                  fillColor: const Color(0xFF2A2A2A),
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    borderSide: BorderSide.none,
+                  ),
+                ),
+              ),
+            ),
+            Tooltip(
+              message: 'Send with Enter (hold: insert without Enter)',
+              child: InkWell(
+                customBorder: const CircleBorder(),
+                onTap: _sendCompose,
+                onLongPress: () {
+                  HapticFeedback.selectionClick();
+                  _sendCompose(enter: false);
+                },
+                child: const Padding(
+                  padding: EdgeInsets.all(10),
+                  child: Icon(Icons.send, color: Colors.greenAccent),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   Future<void> _paste() async {
@@ -534,6 +711,11 @@ class _TerminalScreenState extends State<TerminalScreen> {
                 onPressed: _connect,
               ),
             IconButton(
+              tooltip: 'Compose bar',
+              icon: Icon(_composeOpen ? Icons.edit_off : Icons.edit_note),
+              onPressed: _toggleCompose,
+            ),
+            IconButton(
               tooltip: 'Keyboard',
               icon: const Icon(Icons.keyboard),
               onPressed: () {
@@ -549,9 +731,9 @@ class _TerminalScreenState extends State<TerminalScreen> {
                   case 'copy':
                     await _copy();
                   case 'bigger':
-                    setState(() => _fontSize = (_fontSize + 1).clamp(8, 32));
+                    _setFontSize(_fontSize + 1);
                   case 'smaller':
-                    setState(() => _fontSize = (_fontSize - 1).clamp(8, 32));
+                    _setFontSize(_fontSize - 1);
                   case 'disconnect':
                     _disconnect();
                     _write('\r\n\x1b[90mDisconnected.\x1b[0m\r\n');
@@ -582,8 +764,13 @@ class _TerminalScreenState extends State<TerminalScreen> {
                   textStyle: TerminalStyle(fontSize: _fontSize),
                   padding: const EdgeInsets.all(4),
                   deleteDetection: true,
+                  // Swipes go to zellij/tmux as mouse-wheel scrolling when they
+                  // ask for it; never turn them into arrow keys, which would
+                  // scroll through an agent's prompt history instead.
+                  simulateScroll: false,
                 ),
               ),
+              if (_composeOpen) _composeBar(),
               ExtraKeysBar(
                 ctrl: _ctrl,
                 alt: _alt,

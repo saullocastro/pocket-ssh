@@ -12,6 +12,8 @@ class Host {
     this.password,
     this.privateKey,
     this.passphrase,
+    this.startupCommand = '',
+    this.autoReconnect = true,
   }) : id = id ?? DateTime.now().microsecondsSinceEpoch.toString();
 
   final String id;
@@ -30,6 +32,13 @@ class Host {
   /// Passphrase of [privateKey]. `null` or empty means "ask if needed".
   String? passphrase;
 
+  /// Typed into the shell right after login, e.g. `zellij attach --create main`.
+  String startupCommand;
+
+  /// Reconnect by itself after the connection drops (and when returning to
+  /// the app), as long as the last login worked.
+  bool autoReconnect;
+
   String get title => label.trim().isNotEmpty ? label.trim() : '$username@$hostname';
 
   String get address => port == 22 ? '$username@$hostname' : '$username@$hostname:$port';
@@ -44,6 +53,8 @@ class Host {
         password: password,
         privateKey: privateKey,
         passphrase: passphrase,
+        startupCommand: startupCommand,
+        autoReconnect: autoReconnect,
       );
 
   Map<String, dynamic> toJson() => {
@@ -56,6 +67,8 @@ class Host {
         'password': password,
         'privateKey': privateKey,
         'passphrase': passphrase,
+        'startupCommand': startupCommand,
+        'autoReconnect': autoReconnect,
       };
 
   factory Host.fromJson(Map<String, dynamic> j) => Host(
@@ -71,6 +84,8 @@ class Host {
         password: j['password'] as String?,
         privateKey: j['privateKey'] as String?,
         passphrase: j['passphrase'] as String?,
+        startupCommand: (j['startupCommand'] as String?) ?? '',
+        autoReconnect: (j['autoReconnect'] as bool?) ?? true,
       );
 
   /// Parses quick-connect text such as `user@host`, `user@host:2222`

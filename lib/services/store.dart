@@ -29,4 +29,10 @@ class Store {
 
   static Future<void> saveKnownHosts(String text) =>
       _storage.write(key: _knownHostsKey, value: text);
+
+  /// Small per-host and app preferences (font size, compose bar).
+  static Future<String?> pref(String key) => _storage.read(key: 'pref_$key');
+
+  static Future<void> setPref(String key, String value) =>
+      _storage.write(key: 'pref_$key', value: value);
 }

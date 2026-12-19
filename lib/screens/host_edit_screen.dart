@@ -22,6 +22,8 @@ class _HostEditScreenState extends State<HostEditScreen> {
   late final _password = TextEditingController(text: widget.host?.password ?? '');
   late final _key = TextEditingController(text: widget.host?.privateKey ?? '');
   late final _passphrase = TextEditingController(text: widget.host?.passphrase ?? '');
+  late final _startup = TextEditingController(text: widget.host?.startupCommand ?? '');
+  late bool _autoReconnect = widget.host?.autoReconnect ?? true;
 
   late AuthMethod _auth = widget.host?.auth ?? AuthMethod.password;
   late bool _savePassword = widget.host?.password != null;
@@ -29,7 +31,7 @@ class _HostEditScreenState extends State<HostEditScreen> {
 
   @override
   void dispose() {
-    for (final c in [_label, _hostname, _port, _username, _password, _key, _passphrase]) {
+    for (final c in [_label, _hostname, _port, _username, _password, _key, _passphrase, _startup]) {
       c.dispose();
     }
     super.dispose();
@@ -50,6 +52,8 @@ class _HostEditScreenState extends State<HostEditScreen> {
       password: _auth == AuthMethod.password && _savePassword ? _password.text : null,
       privateKey: _auth == AuthMethod.key ? _key.text.trim() : null,
       passphrase: _auth == AuthMethod.key && _passphrase.text.isNotEmpty ? _passphrase.text : null,
+      startupCommand: _startup.text.trim(),
+      autoReconnect: _autoReconnect,
     );
     Navigator.pop(context, host);
   }
@@ -184,7 +188,42 @@ class _HostEditScreenState extends State<HostEditScreen> {
               ),
               validator: (v) => (v == null || v.trim().isEmpty) ? 'Required' : null,
             ),
-            const SizedBox(height: 24),
+            gap,
+            TextFormField(
+              controller: _startup,
+              autocorrect: false,
+              enableSuggestions: false,
+              style: const TextStyle(fontFamily: 'monospace'),
+              decoration: const InputDecoration(
+                labelText: 'Startup command (optional)',
+                hintText: 'zellij attach --create main',
+                helperText: 'Typed into the shell right after login',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              children: [
+                for (final (label, cmd) in const [
+                  ('zellij', 'zellij attach --create main'),
+                  ('tmux', 'tmux new-session -A -s main'),
+                  ('screen', 'screen -xRR main'),
+                ])
+                  ActionChip(
+                    label: Text(label),
+                    onPressed: () => setState(() => _startup.text = cmd),
+                  ),
+              ],
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Reconnect automatically'),
+              subtitle: const Text('After the connection drops, and when you come back to the app'),
+              value: _autoReconnect,
+              onChanged: (v) => setState(() => _autoReconnect = v),
+            ),
+            const SizedBox(height: 8),
             SegmentedButton<AuthMethod>(
               segments: const [
                 ButtonSegment(value: AuthMethod.password, label: Text('Password'), icon: Icon(Icons.password)),

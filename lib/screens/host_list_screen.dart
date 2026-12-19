@@ -150,10 +150,15 @@ class _HostListScreenState extends State<HostListScreen> {
                 showAboutDialog(
                   context: context,
                   applicationName: 'Pocket SSH',
-                  applicationVersion: '1.0.0',
+                  applicationVersion: '1.1.0',
+                  applicationLegalese: 'MIT License',
                   children: const [
+                    SizedBox(height: 12),
                     Text('A free SSH terminal. Hosts, passwords and keys are '
                         'stored only on this device, in its secure storage.'),
+                    SizedBox(height: 12),
+                    Text('Written by Claude (Anthropic). Conceptualisation and '
+                        'requirements by Saullo Castro.'),
                   ],
                 );
               }

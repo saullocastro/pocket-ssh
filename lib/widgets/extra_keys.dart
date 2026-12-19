@@ -26,6 +26,7 @@ class ExtraKeysBar extends StatelessWidget {
     final keys = <Widget>[
       _Key('Esc', onTap: () => onKey(TerminalKey.escape)),
       _Key('Tab', onTap: () => onKey(TerminalKey.tab)),
+      _Key('⇧Tab', onTap: () => onText('\x1b[Z')),
       _Key('Ctrl', active: ctrl, onTap: onToggleCtrl),
       _Key('Alt', active: alt, onTap: onToggleAlt),
       _Key('←', onTap: () => onKey(TerminalKey.arrowLeft), repeat: true),
