@@ -330,5 +330,28 @@ void main() {
       expect(File('${root.path}/b.txt').readAsStringSync(), 'replacement');
       expect(root.listSync().map((e) => e.path).where((p) => p.endsWith(RemoteFiles.partSuffix)), isEmpty);
     });
+
+    test('a server that stops answering while finishing ends the upload, and the swap still completes', () async {
+      File('${root.path}/c.txt').writeAsStringSync('first');
+      // The same connection, with a short wait for the final step (the server
+      // takes about 2 s to rename here). Not closed: it shares [files]' SFTP.
+      final impatient = RemoteFiles(files.sftp, finishTimeout: const Duration(milliseconds: 300));
+      final t = Transfer(name: 'c.txt', upload: true);
+      final watch = Stopwatch()..start();
+      await expectLater(
+        impatient.upload(Stream.value(Uint8List.fromList(utf8.encode('second'))), '/c.txt', t, overwrite: true),
+        throwsA(isA<ServerNotAnswering>()),
+      );
+      expect(watch.elapsed, lessThan(const Duration(seconds: 1)));
+      // When the server catches up, the file is in place and nothing is left over.
+      bool swapped() =>
+          File('${root.path}/c.txt').existsSync() &&
+          File('${root.path}/c.txt').readAsStringSync() == 'second' &&
+          !root.listSync().any((e) => e.path.endsWith(RemoteFiles.partSuffix));
+      for (var i = 0; i < 100 && !swapped(); i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+      expect(swapped(), isTrue);
+    });
   }, skip: python == null ? 'set POCKET_SSH_TEST_PYTHON to a Python with asyncssh' : false);
 }

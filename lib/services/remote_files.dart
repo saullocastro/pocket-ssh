@@ -138,9 +138,14 @@ String formatSize(int bytes) {
 
 /// File operations over SFTP on an SSH connection that is already logged in.
 class RemoteFiles {
-  RemoteFiles(this.sftp);
+  RemoteFiles(this.sftp, {this.finishTimeout = const Duration(seconds: 30)});
 
   final SftpClient sftp;
+
+  /// How long an upload's last step (giving the file its name) may wait for
+  /// the server. A connection that went silent, as when the phone moves
+  /// from Wi-Fi to mobile data, may take many minutes to be noticed as lost.
+  final Duration finishTimeout;
   final _closed = Completer<void>();
 
   /// Opens SFTP on a logged-in connection. When that connection ends,
@@ -357,16 +362,31 @@ class RemoteFiles {
     // tapped (stopping half way through a non-atomic rename could lose both
     // files). Only a lost connection stops it.
     transfer.finishing = true;
-    var renamed = false;
-    try {
+    var keepTemp = false;
+    final finishing = () async {
       final mode = old?.mode;
       if (mode != null) await _quietly(() => sftp.setStat(temp, SftpFileAttrs(mode: mode)));
-      if (!overwrite && await _orClosed(exists(target))) throw RemoteFileExists(path);
-      await _orClosed(_renameOnto(temp, target, overwrite: overwrite));
-      renamed = true;
-    } finally {
-      if (!renamed) unawaited(_quietly(() => sftp.remove(temp)));
-    }
+      if (!overwrite && await exists(target)) throw RemoteFileExists(path);
+      try {
+        await sftp.rename(temp, target);
+      } on SftpStatusError {
+        // Servers without OpenSSH's posix-rename refuse an existing target:
+        // remove the old file first. From then on the temporary file is the
+        // only copy, so it is kept whatever happens.
+        if (!overwrite || !await exists(target)) rethrow;
+        keepTemp = true;
+        await sftp.remove(target);
+        await sftp.rename(temp, target);
+      }
+    }();
+    // Remove the temporary file only once the steps above have failed, never
+    // while they may still be running on the server.
+    unawaited(finishing.then((_) {}, onError: (Object _) async {
+      if (!keepTemp) await _quietly(() => sftp.remove(temp));
+    }));
+    // If the server stops answering, stop waiting but let the steps run on:
+    // should it answer later, the swap still completes.
+    await _orClosed(finishing.timeout(finishTimeout, onTimeout: () => throw const ServerNotAnswering()));
   }
 
   /// Overwrites [path] directly (only when no temporary file can be made).
@@ -438,18 +458,6 @@ class RemoteFiles {
     ]);
   }
 
-  /// Renames [from] onto [to]. Servers with OpenSSH's posix-rename replace
-  /// [to] atomically; others refuse an existing target, so with [overwrite]
-  /// the old file is removed first.
-  Future<void> _renameOnto(String from, String to, {required bool overwrite}) async {
-    try {
-      await sftp.rename(from, to);
-    } on SftpStatusError {
-      if (!overwrite || !await exists(to)) rethrow;
-      await sftp.remove(to);
-      await sftp.rename(from, to);
-    }
-  }
 }
 
 /// The SSH connection ended during an operation.
@@ -457,6 +465,14 @@ class ConnectionLost implements Exception {
   const ConnectionLost();
   @override
   String toString() => 'The connection was lost';
+}
+
+/// The server stopped answering; the connection may be gone without SSH
+/// having noticed yet.
+class ServerNotAnswering extends ConnectionLost {
+  const ServerNotAnswering();
+  @override
+  String toString() => 'The server stopped answering';
 }
 
 /// An upload would replace a file that the user didn't agree to replace.
