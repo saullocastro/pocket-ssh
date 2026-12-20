@@ -151,7 +151,7 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
       // Not during a file transfer: the ping would queue behind the file's
       // data and time out on a slow link, killing a healthy transfer. A
       // dead connection makes the transfer fail by itself.
-      _checkAlive();
+      _checkAlive('The connection was lost while the app was in the background.');
     }
     _syncWakelock();
   }
@@ -187,6 +187,13 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
           if (_transfers > 0) _transfers--;
           _syncWakelock(force: true);
         },
+        onConnectionSuspect: () {
+          // Not during a transfer: requests then wait behind the file's
+          // data, so a slow answer is no sign of a dead connection.
+          if (_status == _Status.connected && _transfers == 0) {
+            _checkAlive('The server stopped answering.');
+          }
+        },
       ),
     ));
   }
@@ -200,20 +207,22 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
     _snack(_keepScreenOn ? 'The screen stays on while connected to this host' : 'The screen may turn off again');
   }
 
-  /// After a while in the background the connection may be dead without
-  /// either side knowing yet. Ask the server for a reply, and treat silence
-  /// as a dropped connection rather than leaving a frozen screen.
-  Future<void> _checkAlive() async {
+  /// After a while in the background, or after a network change, the
+  /// connection may be dead without either side knowing yet. Ask the server
+  /// for a reply, and treat silence as a dropped connection (reported with
+  /// [reason]) rather than leaving a frozen screen.
+  Future<void> _checkAlive(String reason) async {
     final gen = _generation;
     final client = _client;
     if (client == null) return;
     try {
       await client.ping().timeout(const Duration(seconds: 5));
     } catch (_) {
-      if (gen != _generation) return;
+      // Another check may have handled it already.
+      if (gen != _generation || !identical(client, _client)) return;
       client.close();
       _retries = 0;
-      _onClosed(gen, 'The connection was lost while the app was in the background.');
+      _onClosed(gen, reason);
     }
   }
 
