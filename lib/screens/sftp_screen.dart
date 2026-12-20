@@ -19,6 +19,7 @@ class SftpScreen extends StatefulWidget {
     required this.hostId,
     required this.hostTitle,
     required this.client,
+    this.onTransferStart,
     this.onTransferEnd,
   });
 
@@ -29,8 +30,10 @@ class SftpScreen extends StatefulWidget {
   /// Asked again on Retry, so a reconnected terminal is picked up.
   final SSHClient? Function() client;
 
-  /// Called when a transfer ends, so the terminal can restore its own
+  /// Called when a transfer starts and ends, so the terminal can hold off
+  /// its connection check meanwhile and then restore its own
   /// keep-screen-on state.
+  final VoidCallback? onTransferStart;
   final VoidCallback? onTransferEnd;
 
   @override
@@ -41,6 +44,7 @@ enum _Conflict { replace, skip, cancel }
 
 class _SftpScreenState extends State<SftpScreen> {
   RemoteFiles? _files;
+  SSHClient? _openedOn; // the connection _files runs on
   String _path = '';
   List<RemoteEntry> _entries = [];
   bool _loading = true;
@@ -86,6 +90,7 @@ class _SftpScreenState extends State<SftpScreen> {
     try {
       final files = await RemoteFiles.open(client);
       _files = files;
+      _openedOn = client;
       _showHidden = await Store.pref('sftp_hidden') == 'true';
       final saved = await Store.pref(_pathPref);
       var start = await files.home();
@@ -106,7 +111,7 @@ class _SftpScreenState extends State<SftpScreen> {
 
   Future<void> _load(String path) async {
     final files = _files;
-    if (files == null) return;
+    if (files == null || _checkConnection()) return;
     setState(() => _loading = true);
     try {
       final entries = await files.list(path, showHidden: _showHidden);
@@ -121,18 +126,44 @@ class _SftpScreenState extends State<SftpScreen> {
     } catch (e) {
       if (!mounted) return;
       setState(() => _loading = false);
-      if (_isConnectionError(e)) {
-        setState(() => _error = 'The connection was lost. ${_describe(e)}');
-      } else {
-        _snack('Could not open $path: ${_describe(e)}');
-      }
+      _failed(e, 'Could not open $path');
+    }
+  }
+
+  /// The terminal reconnected (or dropped) since this screen opened SFTP,
+  /// so [_files] runs on a dead connection.
+  bool get _stale => _files == null || !identical(widget.client(), _openedOn);
+
+  /// Shows the Retry page if the connection is gone; returns true then.
+  bool _checkConnection() {
+    if (!_stale) return false;
+    setState(() {
+      _loading = false;
+      _error = 'The connection was lost or replaced. Tap Retry to continue.';
+    });
+    return true;
+  }
+
+  /// Reports a failed operation: the Retry page for a lost connection,
+  /// otherwise a message.
+  void _failed(Object e, String what) {
+    if (!mounted) return;
+    if (_isConnectionError(e) || _stale) {
+      setState(() => _error = 'The connection was lost (${_describe(e)}). Tap Retry to continue.');
+    } else {
+      _snack('$what: ${_describe(e)}');
     }
   }
 
   Future<void> _refresh() => _load(_path);
 
   bool _isConnectionError(Object e) =>
-      e is SSHError && e is! SftpStatusError || e is SftpAbortError || e is StateError || e is SocketException;
+      e is ConnectionLost ||
+      e is SftpAbortError ||
+      e is SSHError ||
+      e is StateError ||
+      e is SocketException ||
+      e is TimeoutException;
 
   String _describe(Object e) {
     if (e is SftpStatusError) {
@@ -143,6 +174,7 @@ class _SftpScreenState extends State<SftpScreen> {
       };
     }
     if (e is TransferCancelled) return 'cancelled';
+    if (e is RemoteFileExists) return 'a file with that name exists';
     return '$e';
   }
 
@@ -215,12 +247,12 @@ class _SftpScreenState extends State<SftpScreen> {
 
   Future<void> _newFolder() async {
     final name = await _askName(title: 'New folder', action: 'Create');
-    if (name == null) return;
+    if (name == null || _checkConnection()) return;
     try {
       await _files!.mkdir(joinPath(_path, name));
       await _refresh();
     } catch (e) {
-      _snack('Could not create the folder: ${_describe(e)}');
+      _failed(e, 'Could not create the folder');
     }
   }
 
@@ -245,12 +277,17 @@ class _SftpScreenState extends State<SftpScreen> {
         ],
       ),
     );
-    if (target == null || target.trim().isEmpty) return;
+    if (target == null || target.trim().isEmpty || _checkConnection()) return;
     var path = target.trim();
-    if (path == '~' || path.startsWith('~/')) {
-      path = joinPath(await _files!.home(), path.substring(1).replaceFirst(RegExp('^/'), ''));
-    } else if (!path.startsWith('/')) {
-      path = joinPath(_path, path);
+    try {
+      if (path == '~' || path.startsWith('~/')) {
+        path = joinPath(await _files!.home(), path.substring(1).replaceFirst(RegExp('^/'), ''));
+      } else if (!path.startsWith('/')) {
+        path = joinPath(_path, path);
+      }
+    } catch (e) {
+      _failed(e, 'Could not find the home folder');
+      return;
     }
     await _load(normalizePath(path));
   }
@@ -259,6 +296,7 @@ class _SftpScreenState extends State<SftpScreen> {
     final name = await _askName(title: 'Rename', initial: entry.name, action: 'Rename');
     if (name == null || name == entry.name) return;
     final target = joinPath(parentPath(entry.path), name);
+    if (_checkConnection()) return;
     try {
       if (await _files!.exists(target)) {
         _snack('$name already exists');
@@ -267,20 +305,23 @@ class _SftpScreenState extends State<SftpScreen> {
       await _files!.rename(entry.path, target);
       await _refresh();
     } catch (e) {
-      _snack('Could not rename: ${_describe(e)}');
+      _failed(e, 'Could not rename');
     }
   }
 
   Future<void> _delete(RemoteEntry entry) async {
     final what = entry.isDirectory ? 'folder' : 'file';
     if (!await _confirm('Delete $what?', '"${entry.name}" will be deleted from the server.', 'Delete')) return;
+    if (_checkConnection()) return;
     try {
       await _files!.delete(entry);
       await _refresh();
     } catch (e) {
-      _snack(entry.isDirectory
-          ? 'Could not delete the folder. Only empty folders can be deleted here.'
-          : 'Could not delete: ${_describe(e)}');
+      if (entry.isDirectory && e is SftpStatusError) {
+        _snack('Could not delete the folder. Only empty folders can be deleted here.');
+      } else {
+        _failed(e, 'Could not delete');
+      }
     }
   }
 
@@ -294,6 +335,7 @@ class _SftpScreenState extends State<SftpScreen> {
       if (mounted) setState(() {});
     });
     WakelockPlus.enable().catchError((Object _) {});
+    widget.onTransferStart?.call();
     try {
       return await body();
     } finally {
@@ -326,7 +368,7 @@ class _SftpScreenState extends State<SftpScreen> {
   /// and for [share]: download into the app's cache, then open the share
   /// sheet, which has "Save to Files".
   Future<void> _download(RemoteEntry entry, {bool share = false, Rect? origin}) async {
-    if (_transfer != null) return;
+    if (_transfer != null || _checkConnection()) return;
     final t = Transfer(name: entry.name, upload: false, total: entry.size);
     try {
       if (!share && Platform.isAndroid && FilePicker.supportsSaveFileFromStream) {
@@ -342,7 +384,12 @@ class _SftpScreenState extends State<SftpScreen> {
         return;
       }
       final file = File('${(await _tempDir()).path}/${entry.name}');
-      await _runTransfer(t, () => _files!.download(entry.path, t).cast<List<int>>().pipe(file.openWrite()));
+      final sink = file.openWrite();
+      try {
+        await _runTransfer(t, () => sink.addStream(_files!.download(entry.path, t)));
+      } finally {
+        await sink.close();
+      }
       await SharePlus.instance.share(ShareParams(
         files: [XFile(file.path)],
         sharePositionOrigin: origin,
@@ -351,13 +398,13 @@ class _SftpScreenState extends State<SftpScreen> {
       if (e is TransferCancelled) {
         _snack('Download cancelled');
       } else {
-        _snack('Download failed: ${_describe(e)}');
+        _failed(e, 'Download failed');
       }
     }
   }
 
   Future<void> _upload() async {
-    if (_transfer != null) return;
+    if (_transfer != null || _checkConnection()) return;
     final List<PlatformFile> picked;
     try {
       picked = await FilePicker.pickFiles();
@@ -383,11 +430,15 @@ class _SftpScreenState extends State<SftpScreen> {
         uploaded.add(remote);
       }
     } catch (e) {
-      _snack(e is TransferCancelled ? 'Upload cancelled' : 'Upload failed: ${_describe(e)}');
+      if (e is TransferCancelled) {
+        _snack('Upload cancelled');
+      } else {
+        _failed(e, 'Upload failed');
+      }
     } finally {
       FilePicker.clearTemporaryFiles().catchError((Object _) {});
     }
-    if (!mounted) return;
+    if (!mounted || _error != null) return;
     if (dir == _path) await _refresh();
     if (uploaded.length == 1) {
       _snack(
@@ -572,7 +623,12 @@ class _SftpScreenState extends State<SftpScreen> {
                   case 'goto':
                     await _goTo();
                   case 'home':
-                    await _load(await _files!.home());
+                    if (_checkConnection()) return;
+                    try {
+                      await _load(await _files!.home());
+                    } catch (e) {
+                      _failed(e, 'Could not find the home folder');
+                    }
                   case 'hidden':
                     setState(() => _showHidden = !_showHidden);
                     Store.setPref('sftp_hidden', '$_showHidden');

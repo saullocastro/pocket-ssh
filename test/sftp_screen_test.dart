@@ -99,6 +99,33 @@ void main() {
     expect(Directory('${root.path}/plots').existsSync(), isTrue);
   }, skip: python == null);
 
+  testWidgets('after the terminal reconnects, actions lead to Retry, which picks up the new connection',
+      (tester) async {
+    SSHClient? current = client;
+    await tester.pumpWidget(MaterialApp(
+      home: SftpScreen(key: UniqueKey(), hostId: 'h3', hostTitle: 't', client: () => current),
+    ));
+    await settle(tester);
+    expect(find.text('results'), findsOneWidget);
+
+    current = null; // the terminal lost the connection
+    await tester.tap(find.byType(PopupMenuButton<String>));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('New folder'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'never');
+    await tester.tap(find.text('Create'));
+    await settle(tester);
+    await tester.pumpAndSettle();
+    expect(find.text('Retry'), findsOneWidget);
+    expect(Directory('${root.path}/never').existsSync(), isFalse);
+
+    current = client; // reconnected
+    await tester.tap(find.text('Retry'));
+    await settle(tester);
+    expect(find.text('results'), findsOneWidget);
+  }, skip: python == null);
+
   testWidgets('reopens in the last folder; shows a retry when not connected', (tester) async {
     await tester.pumpWidget(MaterialApp(
       home: SftpScreen(hostId: 'h1', hostTitle: 'test@local', client: () => client),

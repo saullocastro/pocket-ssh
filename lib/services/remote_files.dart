@@ -136,47 +136,61 @@ class RemoteFiles {
   RemoteFiles(this.sftp);
 
   final SftpClient sftp;
+  final _closed = Completer<void>();
 
-  static Future<RemoteFiles> open(SSHClient client) async => RemoteFiles(await client.sftp());
+  /// Opens SFTP on a logged-in connection. When that connection ends,
+  /// SFTP is closed too, so anything waiting on it fails at once instead of
+  /// hanging.
+  static Future<RemoteFiles> open(SSHClient client) async {
+    final files = RemoteFiles(await client.sftp());
+    unawaited(client.done.then((_) {}, onError: (Object _) {}).whenComplete(files.close));
+    return files;
+  }
 
-  void close() => sftp.close();
+  void close() {
+    if (!_closed.isCompleted) _closed.complete();
+    sftp.close();
+  }
 
   /// The absolute path of the login folder.
   Future<String> home() async => normalizePath(await sftp.absolute('.'));
 
   Future<List<RemoteEntry>> list(String dir, {bool showHidden = false}) async {
-    final names = await sftp.listdir(dir);
-    final entries = <RemoteEntry>[];
-    for (final n in names) {
-      if (n.filename == '.' || n.filename == '..') continue;
-      if (!showHidden && n.filename.startsWith('.')) continue;
-      final path = joinPath(dir, n.filename);
-      var attr = n.attr;
-      final isLink = attr.isSymbolicLink;
-      if (isLink) {
-        // Show a link as what it points to, so a linked folder opens.
-        try {
-          attr = await sftp.stat(path);
-        } catch (_) {}
+    final names = [
+      for (final n in await sftp.listdir(dir))
+        if (n.filename != '.' && n.filename != '..' && (showHidden || !n.filename.startsWith('.'))) n,
+    ];
+    // Show a link as what it points to, so a linked folder opens. The stats
+    // are sent together (SFTP pipelines them), not one round trip each.
+    final attrs = await Future.wait(names.map((n) async {
+      if (!n.attr.isSymbolicLink) return n.attr;
+      try {
+        return await sftp.stat(joinPath(dir, n.filename));
+      } catch (_) {
+        return n.attr; // broken link
       }
-      entries.add(RemoteEntry(
-        name: n.filename,
-        path: path,
-        isDirectory: attr.isDirectory,
-        isLink: isLink,
-        size: attr.isDirectory ? null : attr.size,
-        modified: attr.modifyTime == null
-            ? null
-            : DateTime.fromMillisecondsSinceEpoch(attr.modifyTime! * 1000),
-      ));
-    }
+    }));
+    final entries = <RemoteEntry>[
+      for (var i = 0; i < names.length; i++)
+        RemoteEntry(
+          name: names[i].filename,
+          path: joinPath(dir, names[i].filename),
+          isDirectory: attrs[i].isDirectory,
+          isLink: names[i].attr.isSymbolicLink,
+          size: attrs[i].isDirectory ? null : attrs[i].size,
+          modified: attrs[i].modifyTime == null
+              ? null
+              : DateTime.fromMillisecondsSinceEpoch(attrs[i].modifyTime! * 1000),
+        ),
+    ];
     entries.sort(compareEntries);
     return entries;
   }
 
+  /// Whether anything, even a broken link, has this name.
   Future<bool> exists(String path) async {
     try {
-      await sftp.stat(path);
+      await sftp.stat(path, followLink: false);
       return true;
     } on SftpStatusError catch (e) {
       if (e.code == SftpStatusCode.noSuchFile) return false;
@@ -194,34 +208,97 @@ class RemoteFiles {
   Future<void> delete(RemoteEntry entry) =>
       entry.isDirectory && !entry.isLink ? sftp.rmdir(entry.path) : sftp.remove(entry.path);
 
-  /// Streams the contents of a remote file, updating [transfer]. The stream
-  /// ends with [TransferCancelled] if the transfer is cancelled.
-  Stream<Uint8List> download(String path, Transfer transfer) async* {
-    final file = await sftp.open(path);
+  /// How long cleanup (closing a file, removing a partial one) may take
+  /// before it is given up, e.g. on a stalled connection.
+  static const _cleanupTimeout = Duration(seconds: 5);
+
+  Future<void> _quietly(Future<void> Function() step) async {
     try {
-      await for (final chunk in file.read(onProgress: (n) => transfer.done = n)) {
-        if (transfer.cancelled) throw const TransferCancelled();
-        yield chunk;
-      }
-      if (transfer.cancelled) throw const TransferCancelled();
-    } finally {
-      await file.close();
-    }
+      await step().timeout(_cleanupTimeout);
+    } catch (_) {}
   }
 
-  /// Writes [data] to a new remote file at [path], updating [transfer].
-  /// An existing file is replaced only when [overwrite] is set. A cancelled
-  /// or failed upload removes the partly written file.
+  /// Streams the contents of a remote file, updating [transfer]. Cancelling
+  /// the transfer ends the stream with [TransferCancelled] at once, even if
+  /// the connection has stalled.
+  Stream<Uint8List> download(String path, Transfer transfer) {
+    final out = StreamController<Uint8List>();
+    SftpFile? file;
+    StreamSubscription<Uint8List>? input;
+    var finished = false;
+
+    void finish([Object? error, StackTrace? stack]) {
+      if (finished) return;
+      finished = true;
+      // Neither may wait: on a stalled connection they never complete.
+      unawaited(input?.cancel());
+      final f = file;
+      if (f != null) unawaited(_quietly(f.close));
+      if (error != null) out.addError(error, stack);
+      unawaited(out.close());
+    }
+
+    out
+      ..onPause = (() => input?.pause())
+      ..onResume = (() => input?.resume())
+      ..onCancel = (() => finish())
+      ..onListen = () async {
+        unawaited(transfer._cancel.future.then((_) => finish(const TransferCancelled())));
+        unawaited(_closed.future.then((_) => finish(const ConnectionLost())));
+        try {
+          final f = await sftp.open(path);
+          if (finished) {
+            unawaited(_quietly(f.close));
+            return;
+          }
+          file = f;
+          input = f.read(onProgress: (n) => transfer.done = n).listen(
+            (chunk) {
+              if (!finished) out.add(chunk);
+            },
+            onError: finish,
+            onDone: finish,
+          );
+        } catch (e, st) {
+          finish(e, st);
+        }
+      };
+    return out.stream;
+  }
+
+  /// The temporary name an upload is written under, next to its target.
+  static String partialPath(String path) => joinPath(parentPath(path), '.${baseName(path)}.pocket-ssh-part');
+
+  /// Writes [data] to [path], updating [transfer]. An existing file is
+  /// replaced only when [overwrite] is set; otherwise [RemoteFileExists].
+  ///
+  /// The data goes to a temporary name first and is renamed onto [path]
+  /// only once it is complete, so a dropped connection or a cancel never
+  /// leaves a half-written file under the real name, nor destroys the file
+  /// being replaced.
   Future<void> upload(
     Stream<Uint8List> data,
     String path,
     Transfer transfer, {
     bool overwrite = false,
   }) async {
-    final mode = SftpFileOpenMode.write |
-        SftpFileOpenMode.create |
-        (overwrite ? SftpFileOpenMode.truncate : SftpFileOpenMode.exclusive);
-    final file = await sftp.open(path, mode: mode);
+    if (!overwrite && await _orStop(exists(path), transfer)) throw RemoteFileExists(path);
+    final temp = partialPath(path);
+    final opening = sftp.open(
+      temp,
+      mode: SftpFileOpenMode.write | SftpFileOpenMode.create | SftpFileOpenMode.truncate,
+    );
+    final SftpFile file;
+    try {
+      file = await _orStop(opening, transfer);
+    } catch (_) {
+      // If the server answers after all, close and remove what it opened.
+      unawaited(opening.then((f) async {
+        await _quietly(f.close);
+        await _quietly(() => sftp.remove(temp));
+      }, onError: (Object _) {}));
+      rethrow;
+    }
     // Pass the data through a controller we can close: dartssh2 only stops
     // reading a source once it sends something, which a stalled source never
     // does, so cancelling closes the controller to end it.
@@ -231,25 +308,82 @@ class RemoteFiles {
       ..onPause = input.pause
       ..onResume = input.resume
       ..onCancel = input.cancel;
-    var ok = false;
+    var written = false;
+    var renamed = false;
     try {
       final writer = file.write(source.stream, onProgress: (n) => transfer.done = n);
-      await Future.any([writer.done, transfer._cancel.future]);
-      if (transfer.cancelled) {
-        await input.cancel();
+      await Future.any([writer.done, transfer._cancel.future, _closed.future]);
+      if (_closed.isCompleted && !transfer.cancelled) {
+        // dartssh2 would wait for the idle source before reporting it.
+        unawaited(input.cancel());
         unawaited(source.close());
-        await writer.abort().timeout(const Duration(seconds: 5), onTimeout: () {});
+        throw const ConnectionLost();
+      }
+      if (transfer.cancelled) {
+        unawaited(input.cancel());
+        unawaited(source.close());
+        // Return at once; on a stalled connection the cleanup can take a
+        // while, and it only touches the temporary file.
+        unawaited(() async {
+          await _quietly(writer.abort);
+          await _quietly(file.close);
+          await _quietly(() => sftp.remove(temp));
+        }());
         throw const TransferCancelled();
       }
       await writer.done;
-      ok = true;
+      written = true;
     } finally {
-      await file.close().catchError((Object _) {});
-      if (!ok) {
-        try {
-          await sftp.remove(path);
-        } catch (_) {}
+      if (!transfer.cancelled) {
+        await _quietly(file.close);
+        if (!written) await _quietly(() => sftp.remove(temp));
       }
     }
+    try {
+      if (!overwrite && await _orStop(exists(path), transfer)) throw RemoteFileExists(path);
+      await _orStop(_renameOnto(temp, path, overwrite: overwrite), transfer);
+      renamed = true;
+    } finally {
+      if (!renamed) unawaited(_quietly(() => sftp.remove(temp)));
+    }
   }
+
+  /// Waits for [step], unless the transfer is cancelled or the connection
+  /// ends first, so a stalled server can't hold up Cancel.
+  Future<T> _orStop<T>(Future<T> step, Transfer transfer) {
+    step.ignore(); // its late error, if any, is not needed once stopped
+    return Future.any<T>([
+      step,
+      transfer._cancel.future.then<T>((_) => throw const TransferCancelled()),
+      _closed.future.then<T>((_) => throw const ConnectionLost()),
+    ]);
+  }
+
+  /// Renames [from] onto [to]. Servers with OpenSSH's posix-rename replace
+  /// [to] atomically; others refuse an existing target, so with [overwrite]
+  /// the old file is removed first.
+  Future<void> _renameOnto(String from, String to, {required bool overwrite}) async {
+    try {
+      await sftp.rename(from, to);
+    } on SftpStatusError {
+      if (!overwrite || !await exists(to)) rethrow;
+      await sftp.remove(to);
+      await sftp.rename(from, to);
+    }
+  }
+}
+
+/// The SSH connection ended during an operation.
+class ConnectionLost implements Exception {
+  const ConnectionLost();
+  @override
+  String toString() => 'The connection was lost';
+}
+
+/// An upload would replace a file that the user didn't agree to replace.
+class RemoteFileExists implements Exception {
+  const RemoteFileExists(this.path);
+  final String path;
+  @override
+  String toString() => '$path already exists';
 }

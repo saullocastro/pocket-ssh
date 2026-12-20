@@ -147,7 +147,10 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
     if (_status == _Status.closed && _canAutoReconnect) {
       _retries = 0;
       _connect();
-    } else if (_status == _Status.connected) {
+    } else if (_status == _Status.connected && _transfers == 0) {
+      // Not during a file transfer: the ping would queue behind the file's
+      // data and time out on a slow link, killing a healthy transfer. A
+      // dead connection makes the transfer fail by itself.
       _checkAlive();
     }
     _syncWakelock();
@@ -171,6 +174,7 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
   }
 
   bool _openedFiles = false;
+  int _transfers = 0; // file transfers running in the Files screen
 
   void _openFiles() {
     Navigator.of(context).push(MaterialPageRoute<void>(
@@ -178,7 +182,11 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
         hostId: h.id,
         hostTitle: h.title,
         client: () => _status == _Status.connected ? _client : null,
-        onTransferEnd: () => _syncWakelock(force: true),
+        onTransferStart: () => _transfers++,
+        onTransferEnd: () {
+          if (_transfers > 0) _transfers--;
+          _syncWakelock(force: true);
+        },
       ),
     ));
   }
@@ -292,7 +300,11 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
         _openedFiles = true;
         _openFiles();
       }
-      (_composeOpen ? _composeFocus : _focus).requestFocus();
+      // Not while the Files screen covers the terminal: the keyboard
+      // would pop up over it after an automatic reconnect.
+      if (ModalRoute.of(context)?.isCurrent ?? true) {
+        (_composeOpen ? _composeFocus : _focus).requestFocus();
+      }
 
       const decoder = Utf8Decoder(allowMalformed: true);
       session.stdout.cast<List<int>>().transform(decoder).listen(_terminal.write);
