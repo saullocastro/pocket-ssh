@@ -2,6 +2,12 @@
 
 Newest first. Each `## X.Y.Z (date)` section becomes the notes of the GitHub Release for `vX.Y.Z`.
 
+## 1.4.0 (2026-12-20)
+
+- **One signing key for every release.** Until now each APK was signed with a different throwaway key, so Android refused to install a new version over the old one. From 1.4.0 on, releases are signed with one stable key (kept in the repository's secrets, checked by CI), so updates install over the previous version and keep your hosts. **Coming from an earlier APK, uninstall it once before installing 1.4.0**, then add your hosts again.
+- **An app icon of its own**: a jeans pocket holding a terminal prompt, also as an adaptive icon and as an Android 13 themed (one-colour) icon.
+- **Ready for F-Droid and Google Play**: store listing (title, descriptions, icon, feature graphic, five screenshots rendered from the real screens, changelog), a privacy policy ([PRIVACY.md](PRIVACY.md)) and a draft F-Droid build recipe.
+
 ## 1.3.1 (2026-12-20)
 
 - **Files: recovering from a connection that went silent.** When the phone switches networks (Wi-Fi to mobile data, say), the connection can go quiet without dropping, and SSH may take many minutes to notice. Before, the file browser then waited on it: Retry kept spinning. Now:

@@ -1,0 +1,35 @@
+<p>A free, open-source SSH terminal, in the spirit of PuTTY. No ads, no accounts, no tracking: your hosts, passwords and keys stay on your phone.</p>
+
+<p>Pocket SSH is made for long-running sessions in <b>zellij</b>, <b>tmux</b> or <b>screen</b>, such as watching and talking to command-line agents that run studies for hours.</p>
+
+<p><b>Sessions that survive a phone</b></p>
+<ul>
+<li>A startup command per host, with one-tap presets, so every login lands back in the same session (for example <i>zellij attach --create main</i>).</li>
+<li>Automatic reconnection when the network drops or the app comes back from the background.</li>
+<li>Keep the screen on while you watch a session, per host.</li>
+</ul>
+
+<p><b>Comfortable typing</b></p>
+<ul>
+<li>A compose bar: a normal text box with autocorrect and voice dictation. A long message goes in as one paste, followed by Enter.</li>
+<li>An extra keys row: Esc, Tab, Shift+Tab, sticky Ctrl and Alt, arrows, Home, End, PgUp, PgDn, F1 to F12 and common symbols.</li>
+<li>The phone vibrates on the terminal bell, for example when an agent is waiting for you.</li>
+</ul>
+
+<p><b>Files over SFTP</b></p>
+<ul>
+<li>Browse the server's folders, upload from the phone, download or share, rename, delete and create folders, on the terminal's connection.</li>
+<li>Copy a file's path to paste into a message to an agent.</li>
+<li>Uploads are written under a temporary name and renamed when complete, so nobody reads a half-written file.</li>
+</ul>
+
+<p><b>Secure by default</b></p>
+<ul>
+<li>Password, keyboard-interactive (one-time codes) and key login: Ed25519, ECDSA or RSA, or generate an Ed25519 key in the app.</li>
+<li>Host key checks: the app asks you to trust a server once and warns loudly if its key changes.</li>
+<li>Secrets are encrypted with a key held in the Android Keystore.</li>
+</ul>
+
+<p>A full xterm-256color terminal: vim, htop, tmux, nano and mc work, with colours, mouse support, scrollback and copy and paste.</p>
+
+<p>Source code, under the MIT license: https://github.com/saullocastro/pocket-ssh</p>

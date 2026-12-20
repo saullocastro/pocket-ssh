@@ -9,12 +9,19 @@ Listens on 127.0.0.1 on a free port, accepts user "test" with password
 --plain-rename    don't offer OpenSSH's posix-rename, like servers whose
                   rename refuses an existing target
 --rename-delay S  wait S seconds before each rename (a slow link)
+--demo FILE       answer a shell request with the text in FILE (\\e is ESC),
+                  then wait; used for the store screenshots. Accepts any
+                  user name, and prints "HOSTKEY <type> <key>".
+--port N          listen on port N instead of a free one
 """
 import argparse
 import asyncio
 
 import asyncssh
 import asyncssh.sftp
+
+
+ANY_USER = False  # --demo: any user name, with password "pw"
 
 
 class Server(asyncssh.SSHServer):
@@ -25,7 +32,7 @@ class Server(asyncssh.SSHServer):
         return True
 
     def validate_password(self, username, password):
-        return username == "test" and password == "pw"
+        return (ANY_USER or username == "test") and password == "pw"
 
 
 def sftp_class(rename_delay):
@@ -41,20 +48,41 @@ def sftp_class(rename_delay):
     return SFTP
 
 
+def demo_process(text):
+    async def run(process):
+        process.stdout.write(text)
+        # Keep the session open (input is ignored) until the client leaves.
+        await process.channel.wait_closed()
+
+    return run
+
+
 async def main(args):
     if args.plain_rename:
         handler = asyncssh.sftp.SFTPServerHandler
         handler._extensions = [e for e in handler._extensions if e[0] != b"posix-rename@openssh.com"]
     cls = sftp_class(args.rename_delay)
     key = asyncssh.generate_private_key("ssh-ed25519")
+    extra = {}
+    if args.demo:
+        global ANY_USER
+        ANY_USER = True
+        with open(args.demo, encoding="utf-8") as f:
+            text = f.read().replace("\\e", "\x1b").replace("\n", "\r\n")
+        extra["process_factory"] = demo_process(text)
+        extra["encoding"] = "utf-8"
     server = await asyncssh.create_server(
         Server,
         "127.0.0.1",
-        0,
+        args.port,
         server_host_keys=[key],
         sftp_factory=lambda chan: cls(chan, chroot=args.root.encode()),
+        **extra,
     )
     port = server.sockets[0].getsockname()[1]
+    if args.demo:
+        public = key.export_public_key("openssh").decode().split()
+        print(f"HOSTKEY {public[0]} {public[1]}", flush=True)
     print(f"PORT {port}", flush=True)
     await server.wait_closed()
 
@@ -64,4 +92,6 @@ if __name__ == "__main__":
     parser.add_argument("root")
     parser.add_argument("--plain-rename", action="store_true")
     parser.add_argument("--rename-delay", type=float, default=0)
+    parser.add_argument("--demo")
+    parser.add_argument("--port", type=int, default=0)
     asyncio.run(main(parser.parse_args()))

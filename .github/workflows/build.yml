@@ -97,10 +97,47 @@ jobs:
           "$RUNNER_TEMP/venv/bin/pip" install --quiet asyncssh==2.25.0
           echo "POCKET_SSH_TEST_PYTHON=$RUNNER_TEMP/venv/bin/python" >> "$GITHUB_ENV"
       - run: flutter test
+      # Releases are signed with one stable key, so an update installs over
+      # the previous version. The key lives in the repository's Actions
+      # secrets (see README, Releasing), never in the repository; its
+      # certificate's SHA-256 is in tool/release-cert-sha256.txt. Other
+      # builds without the secrets use a throwaway key, made here so the
+      # signing setup is tested on every run.
       - name: Build APK
-        run: flutter build apk --release
-      - name: Rename APK
-        run: cp build/app/outputs/flutter-apk/app-release.apk pocket-ssh.apk
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          POCKET_SSH_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          POCKET_SSH_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          POCKET_SSH_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          RELEASE: ${{ needs.version.outputs.release }}
+        run: |
+          export POCKET_SSH_KEYSTORE="$RUNNER_TEMP/release.jks"
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$POCKET_SSH_KEYSTORE"
+            stable=true
+          elif [ "$RELEASE" = true ]; then
+            echo "::error::No release signing key: add the ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS and ANDROID_KEY_PASSWORD secrets (README, Releasing)."
+            exit 1
+          else
+            echo "::warning::No release signing key in this run; the APK is signed with a throwaway key."
+            export POCKET_SSH_KEYSTORE_PASSWORD=throwaway POCKET_SSH_KEY_PASSWORD=throwaway POCKET_SSH_KEY_ALIAS=throwaway
+            keytool -genkeypair -keystore "$POCKET_SSH_KEYSTORE" -storetype PKCS12 -alias throwaway \
+              -storepass throwaway -keypass throwaway -keyalg RSA -keysize 2048 -validity 1 -dname "CN=throwaway"
+            stable=false
+          fi
+          flutter build apk --release
+          rm -f "$POCKET_SSH_KEYSTORE"
+          cp build/app/outputs/flutter-apk/app-release.apk pocket-ssh.apk
+          apksigner=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          cert=$("$apksigner" verify --print-certs pocket-ssh.apk | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+          echo "APK certificate SHA-256: $cert"
+          if [ "$stable" = true ]; then
+            want=$(tr -d ' \n' < tool/release-cert-sha256.txt 2>/dev/null || true)
+            if [ "$cert" != "$want" ]; then
+              echo "::error::The APK is signed with certificate $cert, but tool/release-cert-sha256.txt says '$want'."
+              exit 1
+            fi
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: pocket-ssh-android

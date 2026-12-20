@@ -19,3 +19,8 @@ build/
 
 # Local Python for the SFTP tests
 .venv/
+
+# Signing keys never belong in the repository
+*.jks
+*.keystore
+key.properties
