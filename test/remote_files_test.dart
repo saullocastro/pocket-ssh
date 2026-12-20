@@ -74,6 +74,12 @@ void main() {
       return c;
     }
 
+    /// Whether a temporary upload file for [name] is in [dir]. (Tests that
+    /// cut the connection leave theirs behind, as the server can't be told.)
+    Future<bool> hasPartFiles(RemoteFiles files, String dir, String name) async =>
+        (await files.list(dir, showHidden: true))
+            .any((e) => e.name.startsWith('.$name.') && e.name.endsWith(RemoteFiles.partSuffix));
+
     Future<void> waitFor(Future<bool> Function() ok) async {
       for (var i = 0; i < 50; i++) {
         if (await ok()) return;
@@ -156,7 +162,7 @@ void main() {
       unawaited(chunks.close());
       expect(await files.exists('/docs/slow.bin'), isFalse);
       // The temporary file is removed in the background.
-      await waitFor(() async => !await files.exists(RemoteFiles.partialPath('/docs/slow.bin')));
+      await waitFor(() async => !await hasPartFiles(files, '/docs', 'slow.bin'));
     });
 
     test('a cancelled download stops with TransferCancelled', () async {
@@ -189,10 +195,11 @@ void main() {
     });
 
     test('a finished replace upload swaps the file in', () async {
-      await files.upload(Stream.value(Uint8List.fromList(utf8.encode('v2'))), '/docs/input.csv',
-          Transfer(name: 'input.csv', upload: true), overwrite: true);
-      expect(await File('${root.path}/docs/input.csv').readAsString(), 'v2');
-      expect(await files.exists(RemoteFiles.partialPath('/docs/input.csv')), isFalse);
+      await File('${root.path}/docs/swap.csv').writeAsString('v1');
+      await files.upload(Stream.value(Uint8List.fromList(utf8.encode('v2'))), '/docs/swap.csv',
+          Transfer(name: 'swap.csv', upload: true), overwrite: true);
+      expect(await File('${root.path}/docs/swap.csv').readAsString(), 'v2');
+      expect(await hasPartFiles(files, '/docs', 'swap.csv'), isFalse);
     });
 
     test('cancel works at once while the connection is stalled', () async {
@@ -222,8 +229,30 @@ void main() {
         unawaited(chunks.close());
       } finally {
         Process.killPid(server.pid, ProcessSignal.sigcont);
+        // Let the server catch up first: closing a client with an SFTP
+        // channel on a frozen server can raise an unhandled dartssh2 error.
+        await Future<void>.delayed(const Duration(milliseconds: 300));
         other.close();
       }
+    });
+
+    test('a replaced file keeps its permissions', () async {
+      final script = File('${root.path}/docs/run.sh')..writeAsStringSync('echo 1\n');
+      await Process.run('chmod', ['755', script.path]);
+      await files.upload(Stream.value(Uint8List.fromList(utf8.encode('echo 2\n'))), '/docs/run.sh',
+          Transfer(name: 'run.sh', upload: true), overwrite: true);
+      expect(script.readAsStringSync(), 'echo 2\n');
+      expect((script.statSync().mode & 0x1ff).toRadixString(8), '755');
+    });
+
+    test('replacing through a symlink keeps the link and updates its target', () async {
+      final real = File('${root.path}/docs/real.cfg')..writeAsStringSync('old');
+      final link = Link('${root.path}/docs/link.cfg')..createSync('real.cfg');
+      await files.upload(Stream.value(Uint8List.fromList(utf8.encode('new'))), '/docs/link.cfg',
+          Transfer(name: 'link.cfg', upload: true), overwrite: true);
+      expect(FileSystemEntity.isLinkSync(link.path), isTrue);
+      expect(real.readAsStringSync(), 'new');
+      expect(await hasPartFiles(files, '/docs', 'real.cfg'), isFalse);
     });
 
     test('exists sees a broken link', () async {
@@ -246,6 +275,60 @@ void main() {
       final file = (await files.list('/docs')).firstWhere((e) => e.name == 'big.bin');
       await files.delete(file);
       expect(await files.exists('/docs/big.bin'), isFalse);
+    });
+  }, skip: python == null ? 'set POCKET_SSH_TEST_PYTHON to a Python with asyncssh' : false);
+
+  group('SFTP on a slow server without posix-rename', () {
+    late Directory root;
+    late Process server;
+    late SSHClient client;
+    late RemoteFiles files;
+
+    setUpAll(() async {
+      root = await Directory.systemTemp.createTemp('pocket_ssh_plain');
+      server = await Process.start(
+          python!, ['test/fixtures/sftp_server.py', root.path, '--plain-rename', '--rename-delay', '1']);
+      final portFound = Completer<int>();
+      server.stdout.transform(utf8.decoder).transform(const LineSplitter()).listen((line) {
+        if (line.startsWith('PORT ') && !portFound.isCompleted) portFound.complete(int.parse(line.substring(5)));
+      });
+      server.stderr.transform(utf8.decoder).listen(stderr.write);
+      client = SSHClient(
+        await SSHSocket.connect('127.0.0.1', await portFound.future.timeout(const Duration(seconds: 20))),
+        username: 'test',
+        onPasswordRequest: () => 'pw',
+        onVerifyHostKeyBlob: (_, __, ___) => true,
+      );
+      files = await RemoteFiles.open(client);
+    });
+
+    tearDownAll(() async {
+      files.close();
+      client.close();
+      server.kill();
+      await root.delete(recursive: true);
+    });
+
+    test('replace works without posix-rename', () async {
+      File('${root.path}/a.txt').writeAsStringSync('old');
+      await files.upload(Stream.value(Uint8List.fromList(utf8.encode('new'))), '/a.txt',
+          Transfer(name: 'a.txt', upload: true), overwrite: true);
+      expect(File('${root.path}/a.txt').readAsStringSync(), 'new');
+    });
+
+    test('Cancel while the file is being put in place loses nothing', () async {
+      File('${root.path}/b.txt').writeAsStringSync('original');
+      final t = Transfer(name: 'b.txt', upload: true);
+      final done = files.upload(Stream.value(Uint8List.fromList(utf8.encode('replacement'))), '/b.txt', t,
+          overwrite: true);
+      for (var i = 0; i < 100 && !t.finishing; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      expect(t.finishing, isTrue);
+      t.cancel(); // too late: ignored
+      await done;
+      expect(File('${root.path}/b.txt').readAsStringSync(), 'replacement');
+      expect(root.listSync().map((e) => e.path).where((p) => p.endsWith(RemoteFiles.partSuffix)), isEmpty);
     });
   }, skip: python == null ? 'set POCKET_SSH_TEST_PYTHON to a Python with asyncssh' : false);
 }

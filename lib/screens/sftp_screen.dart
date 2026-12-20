@@ -51,6 +51,7 @@ class _SftpScreenState extends State<SftpScreen> {
   String? _error;
   bool _showHidden = false;
   Transfer? _transfer;
+  Future<void>? _running; // the transfer in progress, if any
   Timer? _progressTimer;
 
   String get _pathPref => 'sftp_path_${widget.hostId}';
@@ -65,8 +66,16 @@ class _SftpScreenState extends State<SftpScreen> {
   @override
   void dispose() {
     _progressTimer?.cancel();
-    _transfer?.cancel();
-    _files?.close();
+    _transfer?.cancel(); // ignored while a finished upload is put in place
+    // Close SFTP only once the transfer has stopped, so an upload that is
+    // being renamed into place isn't cut off half way.
+    final files = _files;
+    final running = _running;
+    if (running == null) {
+      files?.close();
+    } else {
+      running.whenComplete(() => files?.close());
+    }
     super.dispose();
   }
 
@@ -336,9 +345,12 @@ class _SftpScreenState extends State<SftpScreen> {
     });
     WakelockPlus.enable().catchError((Object _) {});
     widget.onTransferStart?.call();
+    final result = body();
+    _running = result.then((_) {}, onError: (Object _) {});
     try {
-      return await body();
+      return await result;
     } finally {
+      _running = null;
       _progressTimer?.cancel();
       _progressTimer = null;
       if (mounted) setState(() => _transfer = null);
@@ -475,9 +487,10 @@ class _SftpScreenState extends State<SftpScreen> {
     final action = await showModalBottomSheet<String>(
       context: context,
       showDragHandle: true,
+      isScrollControlled: true, // scrolls instead of cutting off in landscape
       builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
+        child: ListView(
+          shrinkWrap: true,
           children: [
             ListTile(
               title: Text(entry.name, maxLines: 2, overflow: TextOverflow.ellipsis),
@@ -544,7 +557,11 @@ class _SftpScreenState extends State<SftpScreen> {
 
   Widget _transferBar(Transfer t) {
     final total = t.total;
-    final progress = total == null ? formatSize(t.done) : '${formatSize(t.done)} of ${formatSize(total)}';
+    final progress = t.finishing
+        ? 'Finishing…'
+        : total == null
+            ? formatSize(t.done)
+            : '${formatSize(t.done)} of ${formatSize(total)}';
     return Material(
       elevation: 8,
       color: Theme.of(context).colorScheme.surfaceContainerHigh,
@@ -563,13 +580,13 @@ class _SftpScreenState extends State<SftpScreen> {
                   children: [
                     Text(t.name, maxLines: 1, overflow: TextOverflow.ellipsis),
                     const SizedBox(height: 4),
-                    LinearProgressIndicator(value: t.fraction),
+                    LinearProgressIndicator(value: t.finishing ? null : t.fraction),
                     const SizedBox(height: 2),
                     Text(progress, style: Theme.of(context).textTheme.bodySmall),
                   ],
                 ),
               ),
-              TextButton(onPressed: t.cancel, child: const Text('Cancel')),
+              TextButton(onPressed: t.finishing ? null : t.cancel, child: const Text('Cancel')),
             ],
           ),
         ),
@@ -579,7 +596,7 @@ class _SftpScreenState extends State<SftpScreen> {
 
   Future<bool> _confirmLeave() async {
     final t = _transfer;
-    if (t == null) return true;
+    if (t == null || t.finishing) return true;
     final ok = await _confirm('Stop the transfer?', '"${t.name}" is not finished yet.', 'Stop');
     if (ok) t.cancel();
     return ok;
@@ -589,7 +606,7 @@ class _SftpScreenState extends State<SftpScreen> {
   Widget build(BuildContext context) {
     final atRoot = _path == '/';
     return PopScope(
-      canPop: _transfer == null,
+      canPop: _transfer == null || _transfer!.finishing,
       onPopInvokedWithResult: (didPop, _) async {
         if (didPop) return;
         if (await _confirmLeave() && context.mounted) Navigator.of(context).pop();

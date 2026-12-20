@@ -6,7 +6,7 @@ Newest first. Each `## X.Y.Z (date)` section becomes the notes of the GitHub Rel
 
 - **Files over SFTP**: open *Files (SFTP)* from the terminal's ⋮ menu or from a host's menu in the list. It uses the terminal's connection, so there is no second login.
   - Browse folders (folders first, sizes and dates, hidden files on request), go up, go to any path (`~` works), back to the home folder. It reopens in the folder you were last in.
-  - **Upload** one or more files from the phone. You are asked before a file on the server is replaced. The file is written under a temporary name and only takes the real name once it is complete, so a dropped connection or Cancel never leaves a half-written file where an agent might read it, and never destroys the file being replaced.
+  - **Upload** one or more files from the phone. You are asked before a file on the server is replaced. The file is written under a temporary name and only takes the real name once it is complete, so a dropped connection or Cancel never leaves a half-written file where an agent might read it, and never destroys the file being replaced. A replaced file keeps its permissions (a script stays executable), and replacing through a symlink updates the file the link points to.
   - **Download**: on Android straight into a folder you choose; on iPhone through the share sheet (*Save to Files*). *Share…* sends a file to another app.
   - **Copy path** of a file or folder, to paste into a message to an agent. After an upload, the snackbar offers it too.
   - New folder, rename, delete (files, and empty folders).
