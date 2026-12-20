@@ -41,6 +41,10 @@ def main() -> None:
             count=1,
         )
     text = re.sub(r'android:label="[^"]*"', f'android:label="{APP_NAME}"', text, count=1)
+    # Keep the (encrypted) hosts and keys out of Google backups: the key
+    # that decrypts them stays in this phone's Keystore anyway.
+    if "android:allowBackup" not in text:
+        text = text.replace("<application", '<application\n        android:allowBackup="false"', 1)
     manifest.write_text(text, encoding="utf-8")
     print("Patched", manifest.relative_to(ROOT))
 
