@@ -94,6 +94,7 @@ class _SftpScreenState extends State<SftpScreen> {
   // ------------------------------------------------------------ connection
 
   Future<void> _open() async {
+    if (_transfer != null) return; // reopening would cut the transfer
     setState(() {
       _loading = true;
       _error = null;
@@ -182,8 +183,12 @@ class _SftpScreenState extends State<SftpScreen> {
   void _failed(Object e, String what) {
     if (!mounted) return;
     if (_isConnectionError(e) || _stale) {
-      if (!_stale) widget.onConnectionSuspect?.call();
-      setState(() => _error = 'The connection was lost (${_describe(e)}). Tap Retry to continue.');
+      if (!_stale && _transfer == null) widget.onConnectionSuspect?.call();
+      setState(
+        () => _error = e is TimeoutException
+            ? 'No answer: ${_describe(e)}. Tap Retry to try again.'
+            : 'The connection was lost (${_describe(e)}). Tap Retry to continue.',
+      );
     } else {
       _snack('$what: ${_describe(e)}');
     }
@@ -191,8 +196,10 @@ class _SftpScreenState extends State<SftpScreen> {
 
   Future<void> _refresh() => _load(_path);
 
-  /// Waits for the server's answer, up to [SftpScreen.answerTimeout].
-  Future<T> _answer<T>(Future<T> step) => step.timeout(widget.answerTimeout);
+  /// Waits for the server's answer, up to [SftpScreen.answerTimeout]. Not
+  /// limited during a transfer: requests then queue behind the file's data,
+  /// and on a slow link may take a while without anything being wrong.
+  Future<T> _answer<T>(Future<T> step) => _transfer == null ? step.timeout(widget.answerTimeout) : step;
 
   bool _isConnectionError(Object e) =>
       e is ConnectionLost ||
@@ -212,6 +219,7 @@ class _SftpScreenState extends State<SftpScreen> {
     }
     if (e is TransferCancelled) return 'cancelled';
     if (e is RemoteFileExists) return 'a file with that name exists';
+    if (e is TimeoutException) return "the server didn't answer within ${widget.answerTimeout.inSeconds} s";
     return '$e';
   }
 
@@ -430,10 +438,7 @@ class _SftpScreenState extends State<SftpScreen> {
       } finally {
         await sink.close();
       }
-      await SharePlus.instance.share(ShareParams(
-        files: [XFile(file.path)],
-        sharePositionOrigin: origin,
-      ));
+      await SharePlus.instance.share(ShareParams(files: [XFile(file.path)], sharePositionOrigin: origin));
     } catch (e) {
       if (e is TransferCancelled) {
         _snack('Download cancelled');
@@ -588,8 +593,8 @@ class _SftpScreenState extends State<SftpScreen> {
     final progress = t.finishing
         ? 'Finishing…'
         : total == null
-            ? formatSize(t.done)
-            : '${formatSize(t.done)} of ${formatSize(total)}';
+        ? formatSize(t.done)
+        : '${formatSize(t.done)} of ${formatSize(total)}';
     return Material(
       elevation: 8,
       color: Theme.of(context).colorScheme.surfaceContainerHigh,
@@ -723,7 +728,11 @@ class _SftpScreenState extends State<SftpScreen> {
               const SizedBox(height: 16),
               Text(_error!, textAlign: TextAlign.center),
               const SizedBox(height: 16),
-              FilledButton.icon(onPressed: _open, icon: const Icon(Icons.refresh), label: const Text('Retry')),
+              FilledButton.icon(
+                onPressed: _transfer == null ? _open : null,
+                icon: const Icon(Icons.refresh),
+                label: const Text('Retry'),
+              ),
             ],
           ),
         ),

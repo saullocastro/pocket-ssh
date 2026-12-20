@@ -188,7 +188,9 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
           _syncWakelock(force: true);
         },
         onConnectionSuspect: () {
-          if (_status == _Status.connected) {
+          // Not during a transfer: requests then wait behind the file's
+          // data, so a slow answer is no sign of a dead connection.
+          if (_status == _Status.connected && _transfers == 0) {
             _checkAlive('The server stopped answering.');
           }
         },
