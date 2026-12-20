@@ -82,9 +82,9 @@ class _HostListScreenState extends State<HostListScreen> {
     await _save();
   }
 
-  void _connect(Host host) {
+  void _connect(Host host, {bool files = false}) {
     Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => TerminalScreen(host: host)),
+      MaterialPageRoute(builder: (_) => TerminalScreen(host: host, openFiles: files)),
     );
   }
 
@@ -197,6 +197,8 @@ class _HostListScreenState extends State<HostListScreen> {
                       trailing: PopupMenuButton<String>(
                         onSelected: (v) {
                           switch (v) {
+                            case 'files':
+                              _connect(h, files: true);
                             case 'edit':
                               _addOrEdit(h);
                             case 'dup':
@@ -206,6 +208,7 @@ class _HostListScreenState extends State<HostListScreen> {
                           }
                         },
                         itemBuilder: (_) => const [
+                          PopupMenuItem(value: 'files', child: Text('Files (SFTP)')),
                           PopupMenuItem(value: 'edit', child: Text('Edit')),
                           PopupMenuItem(value: 'dup', child: Text('Duplicate')),
                           PopupMenuItem(value: 'del', child: Text('Delete')),

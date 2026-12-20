@@ -11,6 +11,7 @@ import 'package:xterm/xterm.dart';
 import '../models/host.dart';
 import '../services/store.dart';
 import '../widgets/extra_keys.dart';
+import 'sftp_screen.dart';
 
 enum _Status { connecting, connected, closed }
 
@@ -33,9 +34,12 @@ class _Cancelled implements Exception {
 }
 
 class TerminalScreen extends StatefulWidget {
-  const TerminalScreen({super.key, required this.host});
+  const TerminalScreen({super.key, required this.host, this.openFiles = false});
 
   final Host host;
+
+  /// Open the file browser as soon as the first login works.
+  final bool openFiles;
 
   @override
   State<TerminalScreen> createState() => _TerminalScreenState();
@@ -143,7 +147,10 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
     if (_status == _Status.closed && _canAutoReconnect) {
       _retries = 0;
       _connect();
-    } else if (_status == _Status.connected) {
+    } else if (_status == _Status.connected && _transfers == 0) {
+      // Not during a file transfer: the ping would queue behind the file's
+      // data and time out on a slow link, killing a healthy transfer. A
+      // dead connection makes the transfer fail by itself.
       _checkAlive();
     }
     _syncWakelock();
@@ -151,8 +158,9 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
 
   /// Turns the platform's keep-screen-on flag on or off to match the
   /// current state. Called whenever the status, the app's foreground state
-  /// or the option changes.
-  void _syncWakelock() {
+  /// or the option changes. [force] sets it even if it seems unchanged
+  /// (after a file transfer has held the screen on by itself).
+  void _syncWakelock({bool force = false}) {
     final want = mounted &&
         screenShouldStayOn(
           option: _keepScreenOn,
@@ -160,9 +168,27 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
           sessionOpen: _status != _Status.closed,
           reconnectPending: _retryTimer?.isActive ?? false,
         );
-    if (want == _wakelockOn) return;
+    if (want == _wakelockOn && !force) return;
     _wakelockOn = want;
     WakelockPlus.toggle(enable: want).catchError((Object _) {});
+  }
+
+  bool _openedFiles = false;
+  int _transfers = 0; // file transfers running in the Files screen
+
+  void _openFiles() {
+    Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (_) => SftpScreen(
+        hostId: h.id,
+        hostTitle: h.title,
+        client: () => _status == _Status.connected ? _client : null,
+        onTransferStart: () => _transfers++,
+        onTransferEnd: () {
+          if (_transfers > 0) _transfers--;
+          _syncWakelock(force: true);
+        },
+      ),
+    ));
   }
 
   void _toggleKeepScreenOn() {
@@ -270,7 +296,15 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
       _session = session;
       _retries = 0;
       setState(() => _status = _Status.connected);
-      (_composeOpen ? _composeFocus : _focus).requestFocus();
+      if (widget.openFiles && !_openedFiles) {
+        _openedFiles = true;
+        _openFiles();
+      }
+      // Not while the Files screen covers the terminal: the keyboard
+      // would pop up over it after an automatic reconnect.
+      if (ModalRoute.of(context)?.isCurrent ?? true) {
+        (_composeOpen ? _composeFocus : _focus).requestFocus();
+      }
 
       const decoder = Utf8Decoder(allowMalformed: true);
       session.stdout.cast<List<int>>().transform(decoder).listen(_terminal.write);
@@ -787,12 +821,16 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
                     _setFontSize(_fontSize - 1);
                   case 'screen':
                     _toggleKeepScreenOn();
+                  case 'files':
+                    _openFiles();
                   case 'disconnect':
                     _disconnect();
                     _write('\r\n\x1b[90mDisconnected.\x1b[0m\r\n');
                 }
               },
               itemBuilder: (_) => [
+                if (_status == _Status.connected)
+                  const PopupMenuItem(value: 'files', child: Text('Files (SFTP)')),
                 const PopupMenuItem(value: 'paste', child: Text('Paste')),
                 const PopupMenuItem(value: 'copy', child: Text('Copy selection')),
                 const PopupMenuItem(value: 'bigger', child: Text('Larger text')),
