@@ -15,7 +15,7 @@ One Flutter codebase, no ads, no accounts, no tracking: everything stays on your
   - A per-host **startup command** with one-tap presets, so every login lands back in your session (`zellij attach --create main`).
   - **Automatic reconnection** when the network drops and when you return to the app, which then re-attaches through the startup command.
   - **Keep screen on**, a per-host option (also in the terminal's ⋮ menu), so the screen stays awake while you watch a session.
-- **Files over SFTP**: browse the server's folders, upload from the phone, download to the phone or share, rename, delete, new folder, and *Copy path* to paste into a message to an agent. Uses the terminal's connection, so there is no second login.
+- **Files over SFTP**: browse the server's folders, upload from the phone, download to the phone or share, rename, delete, new folder, and *Copy path* to paste into a message to an agent. Uses the terminal's connection, so there is no second login. If the server stops answering (after a network switch, say), it has the terminal check the connection and reconnect.
 - **Compose bar** for writing to command-line agents such as Claude Code. It's a normal text box with autocorrect and voice dictation. A multi-line message goes in as one paste, followed by Enter. Hold the send button to insert the text without Enter.
 - The phone **vibrates on the terminal bell**, for example when an agent is waiting for you.
 - Copy and paste, and a font size remembered for each host.

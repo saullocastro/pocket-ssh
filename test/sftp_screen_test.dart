@@ -139,4 +139,43 @@ void main() {
     await settle(tester);
     expect(find.text('Retry'), findsOneWidget);
   }, skip: python == null);
+
+  // Last: it freezes the shared server for a moment.
+  testWidgets('a server that stops answering leads to Retry and asks the terminal to check the connection',
+      (tester) async {
+    var suspects = 0;
+    await tester.pumpWidget(MaterialApp(
+      home: SftpScreen(
+        key: UniqueKey(),
+        hostId: 'h4',
+        hostTitle: 't',
+        client: () => client,
+        onConnectionSuspect: () => suspects++,
+        answerTimeout: const Duration(milliseconds: 300),
+      ),
+    ));
+    await settle(tester);
+    expect(find.text('results'), findsOneWidget);
+
+    Process.killPid(server.pid, ProcessSignal.sigstop);
+    addTearDown(() => Process.killPid(server.pid, ProcessSignal.sigcont));
+
+    // Opening a folder: the listing gets no answer.
+    await tester.tap(find.text('results'));
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump();
+    expect(find.text('Retry'), findsOneWidget);
+    expect(suspects, 1);
+
+    // Retry: opening SFTP again gets no answer either.
+    await tester.tap(find.text('Retry'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump();
+    expect(find.text('Retry'), findsOneWidget);
+    expect(suspects, 2);
+
+    Process.killPid(server.pid, ProcessSignal.sigcont);
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 300)));
+  }, skip: python == null);
 }

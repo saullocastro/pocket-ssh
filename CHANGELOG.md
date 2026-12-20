@@ -2,6 +2,12 @@
 
 Newest first. Each `## X.Y.Z (date)` section becomes the notes of the GitHub Release for `vX.Y.Z`.
 
+## 1.3.1 (2026-12-20)
+
+- **Files: recovering from a connection that went silent.** When the phone switches networks (Wi-Fi to mobile data, say), the connection can go quiet without dropping, and SSH may take many minutes to notice. Before, the file browser then waited on it: Retry kept spinning. Now:
+  - opening the browser or a folder gives up after 20 seconds and offers Retry;
+  - when the server stops answering, the file browser asks the terminal to check the connection. If the server doesn't reply within 5 seconds, the terminal reconnects (with auto-reconnect on), and Retry continues on the new connection.
+
 ## 1.3.0 (2026-12-19)
 
 - **Files over SFTP**: open *Files (SFTP)* from the terminal's ⋮ menu or from a host's menu in the list. It uses the terminal's connection, so there is no second login.
