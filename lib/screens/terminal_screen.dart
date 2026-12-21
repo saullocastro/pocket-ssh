@@ -548,6 +548,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     _visible = state == AppLifecycleState.resumed || state == AppLifecycleState.inactive;
     if (!_visible) {
       _retryTimer?.cancel();
+      _attemptCheck?.cancel(); // armed again on coming back
       _stopCountdown();
       _syncWakelock();
       return;
@@ -569,9 +570,13 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
       _stopCountdown();
       _retries = 0;
       _connect();
-    } else if (_status == _Status.connecting && !wasVisible) {
+    } else if (_status == _Status.connecting && !wasVisible && !_attemptLoggedIn) {
+      // (Once logged in, the server may well be quiet a while before the
+      // shell opens: login scripts, a slow systemd-logind. Its own
+      // timeout, [_sessionTimeout], covers that part.)
       _checkAttempt();
-    } else if (_status == _Status.connected && _allTransfers == 0 && !_pinging) {
+    } else if (_status == _Status.connected && _allTransfers == 0 && _quickChecks == 0) {
+      // (Also while the heartbeat's check runs: it takes longer to judge.)
       // Not during a file transfer (in any session: they share the link):
       // the ping would queue behind the file's data and time out on a slow
       // link, killing a healthy transfer. A dead connection makes the
@@ -593,7 +598,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     final heard = _heard;
     _attemptCheck?.cancel();
     _attemptCheck = Timer(const Duration(seconds: 5), () {
-      if (!mounted || gen != _generation || _status != _Status.connecting || _heard != heard) return;
+      if (!mounted || !_visible || gen != _generation || _status != _Status.connecting || _heard != heard) return;
       reconnect();
     });
   }
@@ -732,7 +737,14 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     _stableTimer = null;
   }
 
-  bool _pinging = false;
+  /// Checks running: the heartbeat's (slow to judge, see
+  /// [_heartbeatTimeout]) and the quick ones (on coming back, from Files).
+  int _heartbeatChecks = 0;
+  int _quickChecks = 0;
+  bool get _pinging => _heartbeatChecks + _quickChecks > 0;
+
+  @visibleForTesting
+  bool get debugHeartbeatChecking => _heartbeatChecks > 0;
 
   /// After a while in the background, or after a network change, the
   /// connection may be dead without either side knowing yet. Ask the server
@@ -748,7 +760,11 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     final client = _client;
     if (client == null) return;
     final heard = _heard;
-    _pinging = true;
+    if (heartbeat) {
+      _heartbeatChecks++;
+    } else {
+      _quickChecks++;
+    }
     try {
       await client.ping().timeout(timeout);
     } catch (_) {
@@ -763,7 +779,11 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
       _retries = 0;
       _onClosed(gen, reason);
     } finally {
-      _pinging = false;
+      if (heartbeat) {
+        _heartbeatChecks--;
+      } else {
+        _quickChecks--;
+      }
     }
   }
 
@@ -812,8 +832,16 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
 
   // ---------------------------------------------------------------- connect
 
+  /// The attempt under way got past the login (it is opening the shell).
+  bool _attemptLoggedIn = false;
+
+  /// Tests: holds an attempt between the login and opening the shell.
+  @visibleForTesting
+  static Future<void> Function()? debugBeforeShell;
+
   Future<void> _connect() async {
     final gen = ++_generation;
+    _attemptLoggedIn = false;
     _attempt = h;
     // An attempt still under way (stuck: see [reconnect]) is given up.
     _client?.close();
@@ -879,6 +907,8 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
 
       await client.authenticated;
       _loggedInOnce = true;
+      if (gen == _generation) _attemptLoggedIn = true;
+      if (debugBeforeShell != null) await debugBeforeShell!();
       if (gen == _generation) _watchLogin(gen, client, _sessionTimeout);
       final session = await client.shell(
         pty: SSHPtyConfig(

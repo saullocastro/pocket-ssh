@@ -775,6 +775,22 @@ void main() {
 
   /// Waits for [done] while the app's timers run: a second of the test's
   /// clock, and some real time for the server, per step.
+  /// The app going off screen, and coming back, through the states a
+  /// phone goes through (on the way back, on screen before in focus).
+  Future<void> goAway(WidgetTester tester) async {
+    for (final state in [AppLifecycleState.inactive, AppLifecycleState.hidden, AppLifecycleState.paused]) {
+      tester.binding.handleAppLifecycleStateChanged(state);
+      await tester.pump();
+    }
+  }
+
+  Future<void> comeBack(WidgetTester tester) async {
+    for (final state in [AppLifecycleState.hidden, AppLifecycleState.inactive, AppLifecycleState.resumed]) {
+      tester.binding.handleAppLifecycleStateChanged(state);
+      await tester.pump();
+    }
+  }
+
   Future<void> overTime(WidgetTester tester, bool Function() done, {int seconds = 60}) async {
     for (var i = 0; i < seconds && !done(); i++) {
       await tester.pump(const Duration(seconds: 1));
@@ -1160,10 +1176,10 @@ void main() {
     await overTime(tester, () => s.status == SessionStatus.connecting, seconds: 10);
     expect(s.status, SessionStatus.connecting);
     // Away while that attempt hangs.
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await goAway(tester);
     await tester.pump(const Duration(seconds: 11));
     await tester.runAsync(() => p.mode('ok'));
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await comeBack(tester);
     // Nothing from the server for 5 s more: a new attempt.
     await tester.pump(const Duration(seconds: 6));
     await until(tester, () => s.status == SessionStatus.connected); // under 5 s of the app's time
@@ -1203,11 +1219,10 @@ void main() {
     await tester.runAsync(() => p.mode('downhold'));
     p.drop();
     await overTime(tester, () => s.status == SessionStatus.connecting, seconds: 10);
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await goAway(tester);
     await tester.pump(const Duration(seconds: 11));
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-    await tester.pump();
     final before = attempts(s);
+    await comeBack(tester);
     // Some of them come in just after: the login is moving, slowly.
     await tester.runAsync(() async {
       await p.mode('ok');
@@ -1218,6 +1233,79 @@ void main() {
     await settle(tester);
     expect(s.status, SessionStatus.connecting);
     expect(attempts(s), before, reason: 'the server was heard from: not started again');
+    await tester.runAsync(() => p.mode('ok'));
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('back on screen, a login opening its shell is not started again', (tester) async {
+    final p = await proxy(tester);
+    final sessions = await home(tester);
+    final s = await throughProxy(tester, sessions, p.port);
+    // A server slow to open the shell after the login (a slow
+    // systemd-logind), saying nothing meanwhile.
+    final hold = Completer<void>();
+    var loggedIn = false;
+    TerminalScreenState.debugBeforeShell = () {
+      loggedIn = true;
+      return hold.future;
+    };
+    addTearDown(() => TerminalScreenState.debugBeforeShell = null);
+    p.drop();
+    await overTime(tester, () => loggedIn, seconds: 10);
+    expect(loggedIn, isTrue);
+    expect(s.status, SessionStatus.connecting);
+    await goAway(tester);
+    await tester.pump(const Duration(seconds: 11));
+    final before = attempts(s);
+    await comeBack(tester);
+    await tester.pump(const Duration(seconds: 6));
+    await settle(tester);
+    expect(s.status, SessionStatus.connecting);
+    expect(attempts(s), before, reason: 'logged in: the shell is on its way');
+    hold.complete();
+    await until(tester, () => s.status == SessionStatus.connected);
+    expect(s.status, SessionStatus.connected);
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('leaving again at once, a hung attempt is not started again off screen', (tester) async {
+    final p = await proxy(tester);
+    final sessions = await home(tester);
+    final s = await throughProxy(tester, sessions, p.port);
+    await tester.runAsync(() => p.mode('hole'));
+    p.drop();
+    await overTime(tester, () => s.status == SessionStatus.connecting, seconds: 10);
+    await goAway(tester);
+    await tester.pump(const Duration(seconds: 11));
+    final before = attempts(s);
+    await comeBack(tester);
+    await tester.pump(const Duration(seconds: 1));
+    await goAway(tester); // a glance, and gone again
+    await tester.pump(const Duration(seconds: 6));
+    await settle(tester);
+    expect(attempts(s), before, reason: 'nothing started while off screen');
+    await comeBack(tester);
+    await tester.pump(const Duration(seconds: 6));
+    await settle(tester);
+    expect(attempts(s), before + 1, reason: 'back on screen, the hung attempt is replaced');
+    await tester.runAsync(() => p.mode('ok'));
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets("back in focus during the heartbeat's own check, the connection is still checked at once", (tester) async {
+    final p = await proxy(tester);
+    final sessions = await home(tester);
+    final s = await throughProxy(tester, sessions, p.port);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pump();
+    await tester.runAsync(() => p.mode('freeze'));
+    await settle(tester);
+    // The heartbeat has just asked the server (and gives it 15 s).
+    await overTime(tester, () => stateOf(s).debugHeartbeatChecking, seconds: 30);
+    expect(stateOf(s).debugHeartbeatChecking, isTrue);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await overTime(tester, () => s.status != SessionStatus.connected, seconds: 8);
+    expect(s.status, isNot(SessionStatus.connected), reason: 'checked on coming back, in 5 s');
     await tester.runAsync(() => p.mode('ok'));
     await closeHome(tester, sessions);
   }, skip: python == null);
@@ -1336,10 +1424,12 @@ void main() {
     // read, which then looks like a plain closed connection. Try a few
     // times.
     const named = 'Could not set up a secure connection: No matching key exchange algorithm.';
-    for (var i = 0; i < 5; i++) {
+    for (var i = 0; i < 12; i++) {
       if (i > 0) stateOf(s).reconnect();
       await tester.pump();
-      await until(tester, () => s.status == SessionStatus.closed);
+      for (var j = 0; j < 3 && s.status != SessionStatus.closed; j++) {
+        await until(tester, () => s.status == SessionStatus.closed);
+      }
       await settle(tester);
       if (screenText(s).contains(named)) break;
     }

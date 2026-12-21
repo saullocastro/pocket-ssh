@@ -2,6 +2,12 @@
 
 Newest first. Each `## X.Y.Z (date)` section becomes the notes of the GitHub Release for `vX.Y.Z`.
 
+## 1.6.3 (2026-12-21)
+
+- Getting the focus back (from Control Center or the notification shade, say) checks the connection within 5 s even when the regular check, which gives the server 15 s, is already under way. Before, a connection that died meanwhile could take up to about 15 s to be noticed.
+- A login that got through and is waiting for the server to open the shell (login scripts, a slow systemd-logind, quiet meanwhile) is no longer started again when you come back to the app. Its own 60 s limit still applies.
+- Coming back and leaving again within a few seconds no longer starts a new connection attempt while the app is away; it is looked at again when you're back.
+
 ## 1.6.2 (2026-12-21)
 
 - **Messages put back after a drop are exactly the ones the server hadn't confirmed.** Each message from the compose bar is now confirmed on its own. Before, a confirmation for one message could arrive just as you sent the next and count for both, so the next one wasn't put back if the connection then died; or a message that had arrived came back with a later one, and sending them again repeated it.

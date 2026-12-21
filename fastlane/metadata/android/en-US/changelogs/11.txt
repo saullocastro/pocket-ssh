@@ -1,0 +1,1 @@
+1.6.3: getting the focus back checks the connection within 5 s even while the regular check runs. A login waiting for the server to open the shell (a slow systemd-logind) isn't started again when you come back to the app. Coming back and leaving again at once no longer starts a connection attempt while the app is away.
