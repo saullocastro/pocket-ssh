@@ -671,21 +671,23 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
       final quiet = _heard == _heardAtTick;
       _heardAtTick = _heard;
       if (!quiet || _pinging) return;
-      if (!_foreground) {
-        // The system may hold the app's timers and the network: no
-        // verdict now (it is checked on coming back), just keep the
-        // connection from being forgotten while it can be sent.
+      // No verdict: off screen, the system may hold the app's timers and
+      // the network (it is checked on coming back); during this session's
+      // file transfer, a reply waits behind the file's data. The ping still
+      // keeps the connection from being forgotten, and lets TCP find out
+      // in time if it is dead.
+      if (!_visible || _transfers > 0) {
         _client?.ping().ignore();
         return;
       }
-      // During a file transfer (in any session: they share the phone's
-      // link) a reply waits behind the file's data, and a dead connection
-      // fails the transfer by itself.
-      if (_allTransfers > 0) return;
       _checkAlive('The server stopped answering.', timeout: _heartbeatTimeout, heartbeat: true);
     });
     _stableTimer?.cancel();
-    _stableTimer = Timer(_stableAfter, () {});
+    _stableTimer = Timer(_stableAfter, () {
+      // Up for a while: whatever ended the last ones, the retries start
+      // over for the next drop.
+      if (gen == _generation && _status == _Status.connected) _retries = 0;
+    });
   }
 
   void _stopHeartbeat() {
@@ -718,11 +720,10 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
       // Another check may have handled it already.
       if (gen != _generation || !identical(client, _client)) return;
       if (_heard != heard) return; // slow, not dead
-      // Gone to the background meanwhile: the system may have held the
-      // reply. Checked on coming back.
-      if (heartbeat && !_foreground) return;
-      // A transfer started meanwhile: its data may hold the reply up.
-      if (_allTransfers > 0) return;
+      // Gone to the background meanwhile (the system may have held the
+      // reply: checked on coming back), or a transfer started (its data
+      // may hold the reply up).
+      if (heartbeat && (!_visible || _transfers > 0)) return;
       client.close();
       _retries = 0;
       _onClosed(gen, reason);
@@ -972,17 +973,9 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     _client?.close();
     _client = null;
     if (!mounted) return;
-    final unsent = _unsent;
-    _unsent = null;
-    if (unsent != null) {
-      // Before a draft started meanwhile.
-      final draft = _compose.text;
-      _compose.text = draft.trim().isEmpty ? unsent : '$unsent\n\n$draft';
-      _snack('The connection dropped right after you sent your message. '
-          'It is back in the compose bar, in case it did not arrive.');
-    }
+    _restoreUnsent('The connection dropped right after you sent your message. '
+        'It is back in the compose bar, in case it did not arrive.');
     setState(() {
-      if (unsent != null) _composeOpen = true;
       _status = _Status.closed;
       _ctrl = false;
       _alt = false;
@@ -1018,7 +1011,9 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
   }
 
   void _disconnect() {
-    _unsent = null;
+    // Disconnecting a connection that seems stuck: what was sent may not
+    // have arrived.
+    _restoreUnsent('Your last message is back in the compose bar: the server had not confirmed it.');
     _stopLoginTimers();
     _stopHeartbeat();
     _dropQuestion();
@@ -1240,6 +1235,19 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
   /// shown it got it: if the connection drops first, the message may have
   /// gone nowhere, and is put back in the compose bar.
   String? _unsent;
+  int _sentCount = 0;
+
+  /// Puts [_unsent] back in the compose bar, ahead of a draft started
+  /// meanwhile, saying so with [message].
+  void _restoreUnsent(String message) {
+    final unsent = _unsent;
+    _unsent = null;
+    if (unsent == null || !mounted) return;
+    final draft = _compose.text;
+    _compose.text = draft.trim().isEmpty ? unsent : '$unsent\n\n$draft';
+    setState(() => _composeOpen = true);
+    _snack(message);
+  }
 
   Future<void> _sendCompose({bool enter = true}) async {
     final text = _compose.text.replaceAll('\r\n', '\n');
@@ -1257,20 +1265,25 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
       // As a paste, so a multi-line message arrives as one message in
       // programs that support bracketed paste (Claude Code, shells, editors).
       _terminal.paste(text);
-      _unsent = text;
+      // With any sent before it that isn't confirmed yet (sent again when
+      // nothing seemed to happen, say).
+      final earlier = _unsent;
+      _unsent = earlier == null ? text : '$earlier\n\n$text';
       _compose.clear();
       if (enter) await Future<void>.delayed(const Duration(milliseconds: 120));
     }
     if (enter) _terminal.textInput('\r');
-    // The server answers a ping after all that was sent before it: then
-    // the message has arrived.
     final client = _client;
-    final message = _unsent;
-    if (client != null && message != null) {
-      client.ping().then((_) {
-        if (identical(_unsent, message) && identical(client, _client)) _unsent = null;
-      }, onError: (Object _) {});
-    }
+    if (client == null || _unsent == null) return;
+    final sent = ++_sentCount;
+    // The server answers a ping after all that was sent before it: then
+    // the messages have arrived. Sent once what was just written has gone
+    // out (it takes a few steps to get to the connection).
+    await Future<void>.delayed(Duration.zero);
+    if (!identical(client, _client)) return;
+    client.ping().then((_) {
+      if (sent == _sentCount && identical(client, _client)) _unsent = null;
+    }, onError: (Object _) {});
   }
 
   Widget _composeBar() {

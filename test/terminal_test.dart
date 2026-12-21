@@ -956,14 +956,91 @@ void main() {
     await tester.tap(find.byIcon(Icons.send));
     await tester.pump(const Duration(milliseconds: 200));
     expect(find.text('a long message for the agent'), findsNothing, reason: 'sent');
+    // Nothing seems to happen: sent again, shorter.
+    await tester.pump(const Duration(seconds: 3));
+    await tester.enterText(field, 'hello?');
+    await tester.tap(find.byIcon(Icons.send));
+    await tester.pump(const Duration(milliseconds: 200));
     await tester.enterText(field, 'the next one'); // a draft, meanwhile
     await overTime(tester, () => s.status != SessionStatus.connected, seconds: 50);
     expect(s.status, isNot(SessionStatus.connected));
     await tester.pump();
-    expect(find.text('a long message for the agent\n\nthe next one'), findsOneWidget,
-        reason: 'back in the compose bar, before the draft');
+    expect(find.text('a long message for the agent\n\nhello?\n\nthe next one'), findsOneWidget,
+        reason: 'both back in the compose bar, before the draft');
     expect(find.textContaining('back in the compose bar'), findsOneWidget);
     await tester.runAsync(() => p.mode('ok'));
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('Disconnect puts back a message the server had not confirmed', (tester) async {
+    final p = await proxy(tester);
+    final sessions = await home(tester);
+    final s = await throughProxy(tester, sessions, p.port);
+    await tester.tap(find.byTooltip('Compose bar').hitTestable());
+    await tester.pumpAndSettle();
+    final field = find.widgetWithText(TextField, 'Write a message…');
+    await tester.runAsync(() => p.mode('freeze'));
+    await settle(tester);
+    await tester.enterText(field, 'into the void');
+    await tester.tap(find.byIcon(Icons.send));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('into the void'), findsNothing, reason: 'sent');
+    // Looks stuck: disconnected by hand, before the app noticed.
+    stateOf(s).disconnect();
+    await tester.pump();
+    expect(s.status, SessionStatus.closed);
+    expect(find.text('into the void'), findsOneWidget, reason: 'back in the compose bar');
+    await tester.runAsync(() => p.mode('ok'));
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets("another session's file transfer does not stop a dead connection being noticed", (tester) async {
+    final p = await proxy(tester);
+    final sessions = await home(tester);
+    final a = await openSession(tester, sessions, 'shell');
+    final b = await throughProxy(tester, sessions, p.port);
+    stateOf(a).debugTransfer(running: true);
+    await tester.runAsync(() => p.mode('freeze'));
+    await overTime(tester, () => b.status != SessionStatus.connected, seconds: 50);
+    expect(b.status, isNot(SessionStatus.connected), reason: "a's transfer is no reason to leave b frozen");
+    stateOf(a).debugTransfer(running: false);
+    await tester.runAsync(() => p.mode('ok'));
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('a dead connection is noticed in split screen too', (tester) async {
+    final p = await proxy(tester);
+    final sessions = await home(tester);
+    final s = await throughProxy(tester, sessions, p.port);
+    // On screen, with another app focused.
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pump();
+    await tester.runAsync(() => p.mode('freeze'));
+    await overTime(tester, () => s.status != SessionStatus.connected, seconds: 50);
+    expect(s.status, isNot(SessionStatus.connected), reason: 'noticed while on screen');
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.runAsync(() => p.mode('ok'));
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('after quick exits, a shell that then stays up starts the retries over', (tester) async {
+    final p = await proxy(tester);
+    final sessions = await home(tester);
+    final s = sessions.open(Host(id: 'h-px', hostname: '127.0.0.1', port: p.port, username: 'quit', password: 'pw'));
+    String lastDelay() => RegExp(r'Reconnecting in (\d+) s').allMatches(screenText(s)).last.group(1)!;
+    await until(tester, () => s.status != SessionStatus.connecting);
+    await overTime(tester, () => RegExp(r'Reconnecting in 4 s').hasMatch(screenText(s)), seconds: 20);
+    expect(lastDelay(), '4', reason: 'quick exits use up the retries');
+    // Fixed on the server: the shell now stays.
+    s.updateHost(Host(id: 'h-px', hostname: '127.0.0.1', port: p.port, username: 'shell', password: 'pw'));
+    await tester.pump();
+    await overTime(tester, () => s.status == SessionStatus.connected, seconds: 20);
+    expect(s.status, SessionStatus.connected);
+    await overTime(tester, () => false, seconds: 35); // up for a while
+    p.drop();
+    await overTime(tester, () => s.status != SessionStatus.connected, seconds: 5);
+    await settle(tester);
+    expect(lastDelay(), '2', reason: 'the retries started over');
     await closeHome(tester, sessions);
   }, skip: python == null);
 
