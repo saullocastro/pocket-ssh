@@ -773,8 +773,6 @@ void main() {
     return r;
   }
 
-  /// Waits for [done] while the app's timers run: a second of the test's
-  /// clock, and some real time for the server, per step.
   /// The app going off screen, and coming back, through the states a
   /// phone goes through (on the way back, on screen before in focus).
   Future<void> goAway(WidgetTester tester) async {
@@ -791,6 +789,8 @@ void main() {
     }
   }
 
+  /// Waits for [done] while the app's timers run: a second of the test's
+  /// clock, and some real time for the server, per step.
   Future<void> overTime(WidgetTester tester, bool Function() done, {int seconds = 60}) async {
     for (var i = 0; i < seconds && !done(); i++) {
       await tester.pump(const Duration(seconds: 1));
@@ -898,7 +898,10 @@ void main() {
       await overTime(tester, () => s.status != SessionStatus.connected, seconds: 5);
       await settle(tester);
       expect(lastDelay(), '2', reason: 'drop ${i + 1} retried as soon as the first');
-      await overTime(tester, () => s.status == SessionStatus.connected, seconds: 10);
+      // The 2 s wait passes in fake time; the login itself takes real time,
+      // which a busy machine can stretch past a few fake seconds.
+      await overTime(tester, () => s.status != SessionStatus.closed, seconds: 5);
+      await until(tester, () => s.status == SessionStatus.connected);
       expect(s.status, SessionStatus.connected, reason: 'drop ${i + 1}');
     }
     await closeHome(tester, sessions);

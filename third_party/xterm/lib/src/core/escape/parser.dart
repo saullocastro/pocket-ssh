@@ -100,7 +100,14 @@ class EscapeParser {
     'E'.charCode: _escHandleNextLine,
     'H'.charCode: _escHandleTabSet,
     'M'.charCode: _escHandleReverseIndex,
-    // 'P'.charCode: _unsupportedHandler, // Sixel
+    // Pocket SSH: device control (DCS, including Sixel), application program
+    // (APC), privacy message (PM) and start of string (SOS) strings are
+    // consumed and dropped. Upstream had no handler for them, so their
+    // contents were printed on the screen.
+    'P'.charCode: _escHandleIgnoredString,
+    '_'.charCode: _escHandleIgnoredString,
+    '^'.charCode: _escHandleIgnoredString,
+    'X'.charCode: _escHandleIgnoredString,
     // 'c'.charCode: _unsupportedHandler,
     // '#'.charCode: _unsupportedHandler,
     '('.charCode: _escHandleDesignateCharset0, //  SCS - G0
@@ -110,6 +117,24 @@ class EscapeParser {
     '>'.charCode: _escHandleResetAppKeypadMode, // TODO: Normal Keypad
     '='.charCode: _escHandleSetAppKeypadMode, // TODO: Application Keypad
   });
+
+  /// Pocket SSH: skips the rest of a DCS, APC, PM or SOS string. It ends at
+  /// ST (`ESC \`). As in the VT500 state machine, CAN or SUB cancels it,
+  /// and an ESC followed by anything else ends it and starts a new sequence,
+  /// so a broken string cannot hide what follows. Returns false, to wait for
+  /// more data, when the string is not complete yet.
+  bool _escHandleIgnoredString() {
+    while (true) {
+      if (_queue.isEmpty) return false;
+      final char = _queue.consume();
+      if (char == 0x18 || char == 0x1a) return true;
+      if (char != Ascii.ESC) continue;
+      if (_queue.isEmpty) return false;
+      if (_queue.consume() == Ascii.backslash) return true;
+      _queue.rollback(2);
+      return true;
+    }
+  }
 
   /// `ESC 7` Save Cursor (DECSC)
   ///
