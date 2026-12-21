@@ -29,10 +29,10 @@ const screens = {
   'wide': r'$ ',
 };
 
-/// A mouse-wheel report (SGR), as zellij asks for: 64 up, 65 down.
 /// An RSA key encrypted with the passphrase "secret".
 const encryptedKey = '-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,DC23CECA21FA8018FAD029E213CBBC97\n\njMEkD5Wc84e6hIbj6BkjHscGnb6szKa1syi9v+QPtauVHordTfi7mGgCsFqZsfHQ\nCHTsabHSh8FjOf3t9v6ZIs+2PNotb6HJo/h/dHmYu7HOpc+8hIuME30NilQSdnpV\nglq8IX2BrBcZombrlg+hLLgRfI8n6aUxg0Y40VUZf/srU6qJ+fKDufqoD5Tp8Itn\nt6g9PSaRkMvUHs2Rp75hqcZ0FN6s1VIWvSsHiA7efxhY4bEzL4dDtMLRTotY65F1\ny850yU0hPcJSU72JLTFtP0O+5e2wTGlJpSNk8Xx6kbNwCP2sFiKf3LL1o9dmqmyz\n4+RATeMQMKReixNJuJxUTTHDiHsbCXGDQmeQKzudogaKX0xVWKx9Dj0ceAgxlu96\nFyH1W9ORVEGQ58bMXBl9LH+gE6JWpwDYmK7AYeUsoUPp5BMCfFqWam48dwhlPHRU\nNeC3ISs5Ab3g2NekG6zThZ1VP+XwhpI/lB893u7/Xu6ZxCACHDisn/Oqi/dRFSjn\nnzO51HB1gqhnzSr+/fOdRWAKSSUvUAtoBNnCk7iGpoldviYH5taB06GJjaThxNsp\nTWJ6GDHoI0hiwWi5/l1NTq6voAb9kIcBdeMlmtuNrvqoVdrOIR4Lf9jfHCISXC3x\nMeuMZgWtxcGuYq5CBzqQU4ldOTN+i0wf4Ve3GkpqLCzooyYliklWTfo0hl+SMSQQ\nYQ6TpUGAhm5SxzyRAl0UP2g5ngsmSUNDZAwIzata8jiU7VA8XfuIZsSTTSpS9S57\nE/r1sC24/UUNGszpbRS6eKEP2P2l6QcTRmgs6APJxRk/Zqul4ERtR4rnMkUrx69G\n5uXY372EL6oGjlpWpJlHUspylShwfq+XRhzFhSoEfNRH7Kqz/VU0go9CEVZ4feBu\n+SxA3OX2Rl0hZBnx5rR+mEP5SKqM6PZsi6rSsF9wFr7/MN41dRNPVyLIkA75zNIs\n8ej9GXdygXxZ1dCbH7OqP+Qh5sXz8qqPJeXMv3SEGsWE/v8ICAvy2E7NeTJ4kdh0\n5CPHVrAVifUi4Nouu9+ijoGqR+MfWmFtaEqO2j3Ne8slt/BWh7OnM8b3/S+XGif1\nBGeqvNhdnIsQ8z+rdUkupgooCSrcYoAosU/ntiaGPIFqr2bpuF3T1wlePZq4PVhV\necQBG5J9rJe5gWyCRxQ2mFCvKncKwa/KUwgmSIlpGOyEbanVoI/rnOMdR+KDjuF4\nQAqylN5RSFpj1+wgIFBZgcP3NlxJ9P1vvNKM/vXJ8Kz6mbfoJ9Vk8jkkSSs7mgVm\nszLLvW/qfUknSv/EA/9vSfmdNomvU2QotLGFZ/EbOIKbAy88ZWFDRM5edwLW+w8J\no0+HkydmQ3TarY23kxybQthKtgMCXii+s50Pc1m6jzrWuNKVLfCKSYPaIsAvMz3Y\nmukvTCeEmR+Fa4x4oSlAWV2ckzMH4V1/13+VZl4oahPYxx1gX+LdBd2ywgf9XiOj\n87Zh1dVvRovPhj1Dv3JKS4PWDZ8UyfKFXdsOI1WXmQXlA4Tj6qdYrsj7cn00qRQz\nMS0UzNvhiMGio/Hw4NuoUcdCTn4BW2+Uf9xTw55mZCSxAXIY4ewtn5w9UCldhg9q\n-----END RSA PRIVATE KEY-----\n\n';
 
+/// A mouse-wheel report (SGR), as zellij asks for: 64 up, 65 down.
 final wheel = RegExp(r'\x1b\[<(64|65);\d+;\d+M');
 
 /// A left-button press or release (SGR).
@@ -692,8 +692,9 @@ void main() {
   /// A TCP proxy in front of the test server: [mode] 'ok', 'reset' (accept
   /// then close: dies in the SSH handshake), 'hole' (accept, never answer),
   /// 'freeze' (as 'hole', and open connections stop carrying anything but
-  /// stay open: a phone that changed network), 'down' (no listener:
-  /// connection refused).
+  /// stay open: a phone that changed network), 'upfreeze' (what the app
+  /// sends no longer gets through; what the server sends still does),
+  /// 'down' (no listener: connection refused).
   Future<({int port, void Function() drop, Future<void> Function(String) mode})> proxy(WidgetTester tester) async {
     final r = (await tester.runAsync(() async {
       ServerSocket? server = await ServerSocket.bind('127.0.0.1', 0);
@@ -718,7 +719,8 @@ void main() {
               up.done.ignore();
               open..add(c)..add(up);
               // 'freeze': nothing gets through any more, and nothing closes.
-              c.listen((d) => m == 'freeze' ? null : up.add(d), onDone: () => up.destroy(), onError: (_) => up.destroy());
+              c.listen((d) => m == 'freeze' || m == 'upfreeze' ? null : up.add(d),
+                  onDone: () => up.destroy(), onError: (_) => up.destroy());
               up.listen((d) => m == 'freeze' ? null : c.add(d), onDone: () => c.destroy(), onError: (_) => c.destroy());
             } catch (_) {
               c.destroy();
@@ -824,12 +826,82 @@ void main() {
     // either (a phone that changed network): it must not sit there looking
     // connected.
     await tester.runAsync(() => p.mode('freeze'));
-    await overTime(tester, () => s.status != SessionStatus.connected, seconds: 40);
+    await overTime(tester, () => s.status != SessionStatus.connected, seconds: 50);
     expect(s.status, isNot(SessionStatus.connected), reason: 'the dead connection was noticed');
     expect(screenText(s), contains('The server stopped answering.'));
     await tester.runAsync(() => p.mode('ok'));
     await overTime(tester, () => s.status == SessionStatus.connected, seconds: 90);
     expect(s.status, SessionStatus.connected, reason: 'and reconnected');
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('a connection still delivering output is not taken for dead', (tester) async {
+    final p = await proxy(tester);
+    final sessions = await home(tester);
+    final s = sessions.open(Host(id: 'h-px', hostname: '127.0.0.1', port: p.port, username: 'chatty', password: 'pw'));
+    await until(tester, () => s.status == SessionStatus.connected);
+    expect(s.status, SessionStatus.connected);
+    // The checks' replies are stuck (here: nothing the app sends gets
+    // through), but output keeps arriving, as over a weak link busy with
+    // a build's output: slow, not dead.
+    await tester.runAsync(() => p.mode('upfreeze'));
+    await overTime(tester, () => s.status != SessionStatus.connected, seconds: 60);
+    expect(s.status, SessionStatus.connected, reason: 'still delivering, so still connected');
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('the automatic retries start over once a connection has stayed up', (tester) async {
+    final p = await proxy(tester);
+    final sessions = await home(tester);
+    final s = await throughProxy(tester, sessions, p.port);
+    String lastDelay() => RegExp(r'Reconnecting in (\d+) s').allMatches(screenText(s)).last.group(1)!;
+    p.drop();
+    await overTime(tester, () => s.status != SessionStatus.connected, seconds: 5);
+    await settle(tester);
+    expect(lastDelay(), '2');
+    await overTime(tester, () => s.status == SessionStatus.connected, seconds: 10);
+    expect(s.status, SessionStatus.connected);
+    // Up for longer than 30 s: the next drop is a new one, retried as soon
+    // as the first was, not later.
+    await overTime(tester, () => false, seconds: 35);
+    expect(s.status, SessionStatus.connected);
+    p.drop();
+    await overTime(tester, () => s.status != SessionStatus.connected, seconds: 5);
+    await settle(tester);
+    expect(lastDelay(), '2', reason: 'the retries started over');
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('a message sent just before the connection died is put back in the compose bar', (tester) async {
+    final p = await proxy(tester);
+    final sessions = await home(tester);
+    final s = await throughProxy(tester, sessions, p.port);
+    await tester.tap(find.byTooltip('Compose bar').hitTestable());
+    await tester.pumpAndSettle();
+    final field = find.widgetWithText(TextField, 'Write a message…');
+    // Sent, and the server is heard from afterwards: it got there.
+    await tester.enterText(field, 'first message');
+    await tester.tap(find.byIcon(Icons.send));
+    await tester.pump(const Duration(milliseconds: 200));
+    await overTime(tester, () => false, seconds: 25);
+    p.drop();
+    await overTime(tester, () => s.status != SessionStatus.connected, seconds: 5);
+    expect(find.text('first message'), findsNothing, reason: 'answered by the server: not put back');
+    await overTime(tester, () => s.status == SessionStatus.connected, seconds: 10);
+    expect(s.status, SessionStatus.connected);
+    // Sent into a connection that had died without a word.
+    await tester.runAsync(() => p.mode('freeze'));
+    await settle(tester); // what was already on its way arrives
+    await tester.enterText(field, 'a long message for the agent');
+    await tester.tap(find.byIcon(Icons.send));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('a long message for the agent'), findsNothing, reason: 'sent');
+    await overTime(tester, () => s.status != SessionStatus.connected, seconds: 50);
+    expect(s.status, isNot(SessionStatus.connected));
+    await tester.pump();
+    expect(find.text('a long message for the agent'), findsOneWidget, reason: 'back in the compose bar');
+    expect(find.textContaining('back in the compose bar'), findsOneWidget);
+    await tester.runAsync(() => p.mode('ok'));
     await closeHome(tester, sessions);
   }, skip: python == null);
 
@@ -904,10 +976,20 @@ void main() {
     final odd = await extraServer(tester, ['--kex', 'curve448-sha512'], trust: true);
     final sessions = await home(tester);
     final s = sessions.open(Host(id: 'h-kex', hostname: '127.0.0.1', port: odd, username: 'shell', password: 'pw'));
-    await until(tester, () => s.status == SessionStatus.closed);
-    await settle(tester);
+    // The server hangs up as soon as it sees no key exchange in common; on
+    // a busy machine that can reach the app before the server's offer is
+    // read, which then looks like a plain closed connection. Try a few
+    // times.
+    const named = 'Could not set up a secure connection: No matching key exchange algorithm.';
+    for (var i = 0; i < 5; i++) {
+      if (i > 0) stateOf(s).reconnect();
+      await tester.pump();
+      await until(tester, () => s.status == SessionStatus.closed);
+      await settle(tester);
+      if (screenText(s).contains(named)) break;
+    }
     expect(s.status, SessionStatus.closed, reason: 'not retried');
-    expect(screenText(s), contains('Could not set up a secure connection: No matching key exchange algorithm.'));
+    expect(screenText(s), contains(named));
     await closeHome(tester, sessions);
   }, skip: python == null);
 

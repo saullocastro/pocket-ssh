@@ -32,6 +32,36 @@ bool screenShouldStayOn({
 }) =>
     option && visible && (sessionOpen || reconnectPending);
 
+/// The connection's socket, telling [onData] whenever something arrives
+/// from the server (output, file data, replies to pings).
+class _WatchedSocket implements SSHSocket {
+  _WatchedSocket(this._inner, this.onData);
+
+  final SSHSocket _inner;
+  final void Function() onData;
+
+  @override
+  late final Stream<Uint8List> stream = _inner.stream.map((data) {
+    onData();
+    return data;
+  });
+
+  @override
+  StreamSink<List<int>> get sink => _inner.sink;
+
+  @override
+  Future<void> get done => _inner.done;
+
+  @override
+  Future<void> close() => _inner.close();
+
+  @override
+  void destroy() => _inner.destroy();
+
+  @override
+  Future<void> flush() => _inner.flush();
+}
+
 class _Cancelled implements Exception {
   const _Cancelled();
 }
@@ -106,13 +136,27 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
   String? _typedPassword;
   String? _typedPassphrase;
 
-  /// The question dialog on screen, if any: closed when its connection
-  /// attempt ends.
-  BuildContext? _questionDialog;
+  /// The question dialog (password, passphrase, host key) on screen, or
+  /// pushed and not built yet while the app is in the background: taken
+  /// away when its connection attempt ends.
+  Route<Object?>? _questionRoute;
 
-  Widget _question(BuildContext ctx, Widget dialog) {
-    _questionDialog = ctx;
-    return dialog;
+  /// Shows a question dialog as [showDialog] does, keeping hold of its
+  /// route for [_onClosed].
+  Future<T?> _showQuestion<T>(WidgetBuilder builder) async {
+    final navigator = Navigator.of(context, rootNavigator: true);
+    final route = DialogRoute<T>(
+      context: context,
+      builder: builder,
+      barrierDismissible: false,
+      themes: InheritedTheme.capture(from: context, to: navigator.context),
+    );
+    _questionRoute = route;
+    try {
+      return await navigator.push(route);
+    } finally {
+      if (identical(_questionRoute, route)) _questionRoute = null;
+    }
   }
 
   // Auto-reconnect state.
@@ -552,6 +596,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
 
   late bool _filesAfterLogin = widget.openFiles;
   int _transfers = 0; // file transfers running in the Files screen
+  static int _allTransfers = 0; // the same, in every session
 
   /// Opens the Files screen. Flutter gives the focus back, when it is
   /// closed, to what had it in this screen. From the menu that is as it
@@ -588,18 +633,23 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     _snack(_keepScreenOn ? 'The screen stays on while connected to this host' : 'The screen may turn off again');
   }
 
-  /// After a while in the background, or after a network change, the
-  /// connection may be dead without either side knowing yet. Ask the server
-  /// for a reply, and treat silence as a dropped connection (reported with
-  /// [reason]) rather than leaving a frozen screen.
-  /// How often a connection on screen is checked, and how long the server
-  /// has to answer. A connection that died without a word (the phone
-  /// moved from Wi-Fi to mobile data, a NAT forgot it) otherwise looks
-  /// connected, frozen, until TCP gives up minutes later. The pings also
-  /// keep NATs and firewalls from forgetting a quiet connection.
-  static const _heartbeatEvery = Duration(seconds: 15);
-  static const _heartbeatTimeout = Duration(seconds: 10);
+  /// How often a connection is checked. A connection that died without
+  /// a word (the phone moved from Wi-Fi to mobile data, a NAT forgot it)
+  /// otherwise looks connected, frozen, until TCP gives up minutes later.
+  /// When nothing has come from the server since the last check, it is
+  /// asked for a reply (which also keeps NATs and firewalls from
+  /// forgetting a quiet connection). Only a connection that then stays
+  /// silent for [_heartbeatTimeout] more is taken for dead: one that is
+  /// only slow (busy sending output over a weak link, say) keeps
+  /// delivering something.
+  static const _heartbeatEvery = Duration(seconds: 10);
+  static const _heartbeatTimeout = Duration(seconds: 15);
   Timer? _heartbeat;
+
+  /// Counts what arrives from the server, on any channel (see
+  /// [_WatchedSocket]): something new means the connection is alive.
+  int _heard = 0;
+  int _heardAtTick = 0;
 
   /// A connection up this long counts as working: the automatic retries
   /// start over after it drops. One that drops sooner (a shell that exits
@@ -609,17 +659,27 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
 
   void _startHeartbeat(int gen) {
     _heartbeat?.cancel();
+    _heardAtTick = _heard;
     _heartbeat = Timer.periodic(_heartbeatEvery, (_) {
       if (gen != _generation || _status != _Status.connected) {
         _stopHeartbeat();
         return;
       }
-      // In the background the system may hold the app's timers and the
-      // network: checked on coming back instead. During a transfer a ping
-      // waits behind the file's data, and a dead connection fails the
-      // transfer by itself.
-      if (!_foreground || _transfers > 0 || _pinging) return;
-      _checkAlive('The server stopped answering.', timeout: _heartbeatTimeout);
+      final quiet = _heard == _heardAtTick;
+      _heardAtTick = _heard;
+      if (!quiet || _pinging) return;
+      if (!_foreground) {
+        // The system may hold the app's timers and the network: no
+        // verdict now (it is checked on coming back), just keep the
+        // connection from being forgotten while it can be sent.
+        _client?.ping().ignore();
+        return;
+      }
+      // During a file transfer (in any session: they share the phone's
+      // link) a reply waits behind the file's data, and a dead connection
+      // fails the transfer by itself.
+      if (_allTransfers > 0) return;
+      _checkAlive('The server stopped answering.', timeout: _heartbeatTimeout, heartbeat: true);
     });
     _stableTimer?.cancel();
     _stableTimer = Timer(_stableAfter, () {
@@ -636,16 +696,30 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
 
   bool _pinging = false;
 
-  Future<void> _checkAlive(String reason, {Duration timeout = const Duration(seconds: 5)}) async {
+  /// After a while in the background, or after a network change, the
+  /// connection may be dead without either side knowing yet. Ask the server
+  /// for a reply, and treat silence as a dropped connection (reported with
+  /// [reason]) rather than leaving a frozen screen. Anything else arriving
+  /// meanwhile also shows it is alive.
+  Future<void> _checkAlive(
+    String reason, {
+    Duration timeout = const Duration(seconds: 5),
+    bool heartbeat = false,
+  }) async {
     final gen = _generation;
     final client = _client;
     if (client == null) return;
+    final heard = _heard;
     _pinging = true;
     try {
       await client.ping().timeout(timeout);
     } catch (_) {
       // Another check may have handled it already.
       if (gen != _generation || !identical(client, _client)) return;
+      if (_heard != heard) return; // slow, not dead
+      // Gone to the background meanwhile: the system may have held the
+      // reply. Checked on coming back.
+      if (heartbeat && !_foreground) return;
       client.close();
       _retries = 0;
       _onClosed(gen, reason);
@@ -656,11 +730,15 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
 
   void _transferStarted() {
     _transfers++;
+    _allTransfers++;
     _syncWakelock();
   }
 
   void _transferEnded() {
-    if (_transfers > 0) _transfers--;
+    if (_transfers > 0) {
+      _transfers--;
+      _allTransfers--;
+    }
     _syncWakelock();
   }
 
@@ -680,6 +758,8 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     if (_wakelockVotes.remove(this)) _applyWakelock();
     _compose.dispose();
     _composeFocus.dispose();
+    _allTransfers -= _transfers;
+    _transfers = 0;
     _generation++;
     _stopLoginTimers();
     _stopHeartbeat();
@@ -715,10 +795,17 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     SSHClient? client;
     try {
       final identities = await _loadIdentities();
-      final socket = await SSHSocket.connect(
-        _attempt.hostname,
-        _attempt.port,
-        timeout: const Duration(seconds: 15),
+      final socket = _WatchedSocket(
+        await SSHSocket.connect(
+          _attempt.hostname,
+          _attempt.port,
+          timeout: const Duration(seconds: 15),
+        ),
+        () {
+          if (gen != _generation) return;
+          _heard++;
+          _unsent = null;
+        },
       );
       if (gen != _generation) {
         socket.destroy();
@@ -835,15 +922,22 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     _stopHeartbeat();
     // A question on screen is for a connection that is gone: its answer
     // would go nowhere.
-    final dialog = _questionDialog;
-    _questionDialog = null;
-    if (dialog != null && dialog.mounted) Navigator.of(dialog).pop();
+    final question = _questionRoute;
+    _questionRoute = null;
+    if (question != null && question.isActive) question.navigator?.removeRoute(question);
     // A question still waiting is for a connection that is gone.
     _dropQuestion();
     _session = null;
     _client?.close();
     _client = null;
     if (!mounted) return;
+    final unsent = _unsent;
+    _unsent = null;
+    if (unsent != null && _compose.text.isEmpty) {
+      _compose.text = unsent;
+      _snack('The connection dropped right after you sent your message. '
+          'It is back in the compose bar, in case it did not arrive.');
+    }
     setState(() {
       _status = _Status.closed;
       _ctrl = false;
@@ -1097,6 +1191,11 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     _terminal.keyInput(key, ctrl: ctrl, alt: alt);
   }
 
+  /// The last message sent from the compose bar, until something comes
+  /// back from the server: if the connection drops first, the message may
+  /// have gone nowhere, and is put back in the compose bar.
+  String? _unsent;
+
   Future<void> _sendCompose({bool enter = true}) async {
     final text = _compose.text.replaceAll('\r\n', '\n');
     if (_session == null) {
@@ -1113,6 +1212,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
       // As a paste, so a multi-line message arrives as one message in
       // programs that support bracketed paste (Claude Code, shells, editors).
       _terminal.paste(text);
+      _unsent = text;
       _compose.clear();
       if (enter) await Future<void>.delayed(const Duration(milliseconds: 120));
     }
@@ -1235,43 +1335,36 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
   }) async {
     if (!await _untilShown()) return null;
     final controller = TextEditingController();
-    try {
-      return await showDialog<String>(
-        context: context,
-        barrierDismissible: false,
-        builder: (ctx) => _question(ctx, AlertDialog(
-          title: Text(title),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              if (message != null && message.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 12),
-                  child: Text(message),
-                ),
-              TextField(
-                controller: controller,
-                autofocus: true,
-                obscureText: obscure,
-                autocorrect: false,
-                enableSuggestions: false,
-                onSubmitted: (v) => Navigator.pop(ctx, v),
+    return _showQuestion<String>((ctx) => AlertDialog(
+        title: Text(title),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (message != null && message.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: Text(message),
               ),
-            ],
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-            FilledButton(
-              onPressed: () => Navigator.pop(ctx, controller.text),
-              child: const Text('OK'),
+            TextField(
+              controller: controller,
+              autofocus: true,
+              obscureText: obscure,
+              autocorrect: false,
+              enableSuggestions: false,
+              onSubmitted: (v) => Navigator.pop(ctx, v),
             ),
           ],
-        )),
-      );
-    } finally {
-      _questionDialog = null;
-    }
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, controller.text),
+            child: const Text('OK'),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<_KeyChoice> _hostKeyDialog({
@@ -1307,10 +1400,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     required String fingerprint,
   }) async {
     if (!await _untilShown()) return _KeyChoice.cancel;
-    final result = await showDialog<_KeyChoice>(
-      context: context,
-      barrierDismissible: false,
-      builder: (ctx) => _question(ctx, AlertDialog(
+    final result = await _showQuestion<_KeyChoice>((ctx) => AlertDialog(
         icon: Icon(
           changed ? Icons.gpp_bad : Icons.verified_user_outlined,
           color: changed ? Colors.red : null,
@@ -1353,9 +1443,8 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
             child: Text(changed ? 'Replace key' : 'Trust'),
           ),
         ],
-      )),
+      ),
     );
-    _questionDialog = null;
     return result ?? _KeyChoice.cancel;
   }
 

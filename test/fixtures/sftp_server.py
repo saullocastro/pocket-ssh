@@ -70,10 +70,18 @@ def screens_process(folder):
     async def run(process):
         user = process.get_extra_info("username")
         if user == "quit":
-            # A shell that ends at once, as `zellij attach main` does when
-            # there is no session "main".
+            # A shell that ends at once, as `exec zellij attach main` does
+            # when there is no session "main".
             process.exit(1)
             return
+        if user == "chatty":
+            # A program that keeps printing (a build, a log being followed).
+            try:
+                while True:
+                    process.stdout.write(".")
+                    await asyncio.sleep(0.1)
+            except Exception:
+                return
         size = process.term_size
         print(f"SIZE {user} {size[0]} {size[1]}", flush=True)
         process.stdout.write(load_screen(f"{folder}/{user}.txt"))
