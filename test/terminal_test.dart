@@ -391,6 +391,41 @@ void main() {
     await close(tester);
   }, skip: python == null);
 
+  testWidgets('a program re-entered in the middle of a swipe gets no burst from before', (tester) async {
+    await open(tester, 'mouse');
+    final center = tester.getCenter(terminal());
+    final t = tester.widget<TouchTerminal>(terminal()).terminal;
+    for (var i = 0; i < 4; i++) {
+      await slowSwipe(tester, center, const Offset(0, -500)); // a long way down
+    }
+    await settle(tester);
+
+    // A swipe up (finger down), during which zellij's exit and re-attach
+    // arrive in two pieces before the next frame.
+    input.clear();
+    final g = await tester.startGesture(center);
+    await tester.pump(const Duration(milliseconds: 200));
+    for (var i = 0; i < 3; i++) {
+      await g.moveBy(Offset(0, lineHeight()));
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    t.write('\x1b[?1049l');
+    t.write('\x1b[?1049h\x1b[?1000h\x1b[?1006h');
+    await g.moveBy(Offset(0, lineHeight())); // before the next frame
+    await tester.pump(const Duration(milliseconds: 16));
+    for (var i = 0; i < 3; i++) {
+      await g.moveBy(Offset(0, lineHeight()));
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    await g.up();
+    await tester.pumpAndSettle();
+    await settle(tester);
+    final events = wheel.allMatches(sent('mouse')).map((m) => m.group(1)).toList();
+    expect(events, everyElement('64'), reason: 'wheel up only: $events');
+    expect(events.length, lessThanOrEqualTo(4), reason: 'a few steps, not a burst: $events');
+    await close(tester);
+  }, skip: python == null);
+
   testWidgets('swipes still scroll the program after the terminal is rebuilt', (tester) async {
     await open(tester, 'mouse');
     final center = tester.getCenter(terminal());

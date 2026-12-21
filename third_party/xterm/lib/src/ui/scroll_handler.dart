@@ -116,6 +116,10 @@ class _TerminalScrollGestureHandlerState
     }
   }
 
+  ScrollCallback _onScrollOf(int switches) => (offset) {
+        if (switches == _switches) _onScroll(offset);
+      };
+
   void _onScroll(double offset) {
     final lineHeight = widget.getLineHeight();
     final delta = (offset / lineHeight).floor() - (lastOffset / lineHeight).floor();
@@ -141,7 +145,10 @@ class _TerminalScrollGestureHandlerState
       },
       child: InfiniteScrollView(
         key: ValueKey(_switches),
-        onScroll: _onScroll,
+        // Pocket SSH: only this view's scrolling counts. Until the next
+        // build, the view from before a switch can still report its old
+        // offset (a drag or a fling in progress), against the reset one.
+        onScroll: _onScrollOf(_switches),
         child: widget.child,
       ),
     );
