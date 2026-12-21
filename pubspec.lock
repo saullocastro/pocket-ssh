@@ -813,11 +813,9 @@ packages:
   xterm:
     dependency: "direct main"
     description:
-      path: "."
-      ref: d35ba2cc72d0b89b0fd19af69d57df2c02f26a16
-      resolved-ref: d35ba2cc72d0b89b0fd19af69d57df2c02f26a16
-      url: "https://github.com/TerminalStudio/xterm.dart"
-    source: git
+      path: "third_party/xterm"
+      relative: true
+    source: path
     version: "4.0.0"
   yaml:
     dependency: transitive

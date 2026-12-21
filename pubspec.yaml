@@ -1,7 +1,7 @@
 name: pocket_ssh
 description: A free SSH terminal for Android and iOS, in the spirit of PuTTY.
 publish_to: 'none'
-version: 1.4.0+6
+version: 1.5.0+7
 
 environment:
   sdk: '>=3.13.0 <4.0.0'
@@ -14,12 +14,11 @@ dependencies:
   material_ui: ^1.14.0
   # Pure-Dart SSH client (no native code, works the same on Android and iOS).
   dartssh2: ^4.5.0
-  # Terminal emulator widget (VT100/xterm). Pinned to a known commit of the
-  # upstream repo, which is newer than the last pub.dev release.
+  # Terminal emulator widget (VT100/xterm): upstream commit d35ba2c (newer
+  # than the last pub.dev release) with two fixes, kept in third_party/xterm
+  # (see its README).
   xterm:
-    git:
-      url: https://github.com/TerminalStudio/xterm.dart
-      ref: d35ba2cc72d0b89b0fd19af69d57df2c02f26a16
+    path: third_party/xterm
   # Keychain (iOS) / Keystore (Android) storage for hosts, passwords and keys.
   # 10.x migrates data saved by 9.x on Android to its new ciphers on first
   # launch. Don't jump to 11 until users have run a 10.x build, or data saved

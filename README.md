@@ -10,7 +10,12 @@ One Flutter codebase, no ads, no accounts, no tracking: everything stays on your
 - **Key login**: paste an OpenSSH or PEM private key (Ed25519, ECDSA or RSA, encrypted or not), or **generate an Ed25519 key** in the app and copy its public key into the server's `~/.ssh/authorized_keys`.
 - **Host key checks**: the app asks you to trust a server the first time you connect, and warns you loudly if the server's key changes later (possible man-in-the-middle). You can review and forget trusted keys.
 - **Full terminal** (xterm-256color): works with vim, htop, tmux, nano and mc. You also get colours, mouse support, scrollback, resizing and window titles.
-- **Extra keys row**: Esc, Tab, sticky **Ctrl** and **Alt**, arrows that repeat when held, Home, End, PgUp, PgDn, Del, F1–F12 and common symbols.
+- **The keyboard only when you want it**: the on-screen keyboard opens and closes with its button in the top bar, never because you tapped or scrolled. A Bluetooth keyboard types into the terminal while it's hidden.
+- **Made for touch**:
+  - Swipe through the scrollback, with a scroll bar to drag and a button to jump back to the end.
+  - In zellij, tmux or vim with the mouse on, a swipe scrolls the program at the speed of your finger, and a tap clicks (focus a zellij pane or tab).
+  - Pinch to zoom the text. For wide output (tables, logs, panes side by side), make the terminal wider than the screen and pan sideways.
+- **Extra keys row**: Esc, Tab, sticky **Ctrl** and **Alt**, arrows, PgUp, PgDn and Del that repeat when held, Home, End, F1–F12 and common symbols.
 - **Built for long-running sessions in zellij, tmux or screen**:
   - A per-host **startup command** with one-tap presets, so every login lands back in your session (`zellij attach --create main`).
   - **Automatic reconnection** when the network drops and when you return to the app, which then re-attaches through the startup command.
@@ -18,10 +23,10 @@ One Flutter codebase, no ads, no accounts, no tracking: everything stays on your
 - **Files over SFTP**: browse the server's folders, upload from the phone, download to the phone or share, rename, delete, new folder, and *Copy path* to paste into a message to an agent. Uses the terminal's connection, so there is no second login. If the server stops answering (after a network switch, say), it has the terminal check the connection and reconnect.
 - **Compose bar** for writing to command-line agents such as Claude Code. It's a normal text box with autocorrect and voice dictation. A multi-line message goes in as one paste, followed by Enter. Hold the send button to insert the text without Enter.
 - The phone **vibrates on the terminal bell**, for example when an agent is waiting for you.
-- Copy and paste, and a font size remembered for each host.
+- Copy and paste, and a font size and terminal width remembered for each host.
 - Secrets are kept in the **iOS Keychain** and, on Android, encrypted with a key held in the **Android Keystore**.
 
-Built on [dartssh2](https://pub.dev/packages/dartssh2) (a pure-Dart SSH client) and [xterm.dart](https://github.com/TerminalStudio/xterm.dart).
+Built on [dartssh2](https://pub.dev/packages/dartssh2) (a pure-Dart SSH client) and [xterm.dart](https://github.com/TerminalStudio/xterm.dart) (a copy with two fixes is in `third_party/xterm/`).
 
 ## Get the app
 
@@ -68,8 +73,11 @@ Tests: `flutter test`. The SFTP tests also run against a local SSH server when `
    2. Add that line to `~/.ssh/authorized_keys` on the server, for example: `echo 'ssh-ed25519 AAAA… you@pocket-ssh' >> ~/.ssh/authorized_keys`.
 3. Tap the host to connect. The first time, the app shows the server's fingerprint. To check it, run this on the server: `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`.
 4. In the terminal:
-   - Tap the screen to bring up the keyboard.
+   - Tap the **keyboard button** in the top bar to show the keyboard, and again to hide it. Tapping the terminal doesn't open it, so you can scroll and read without the keyboard popping up.
    - Tap **Ctrl** and then a letter for control keys, for example Ctrl then C.
+   - Swipe up and down to scroll back. Drag the scroll bar on the right to jump, or tap ⇊ to go back to the end.
+   - Pinch with two fingers to make the text bigger or smaller.
+   - For wide output, choose **⋮ → Terminal width** and pick, say, 120 columns: the terminal gets wider than the screen and you swipe sideways to pan.
    - Long-press to select text, then use the **⋮** menu to copy or paste.
 
 ### With zellij and Claude agents
@@ -82,7 +90,9 @@ The use this app was designed around is checking in on Claude agents running in 
   - **Esc** interrupts the agent.
   - **⇧Tab** switches modes.
   - **Ctrl** then **C** cancels.
-- **Use zellij keys:** tap **Ctrl** and then a letter, for example **Ctrl** then **p** for pane mode or **Ctrl** then **t** for tab mode. Tap **Alt** and then an arrow to move between panes. Swiping the terminal scrolls the zellij pane.
+- **Use zellij keys:** tap **Ctrl** and then a letter, for example **Ctrl** then **p** for pane mode or **Ctrl** then **t** for tab mode. Tap **Alt** and then an arrow to move between panes, or tap a pane to focus it. Swiping the terminal scrolls the zellij pane under your finger through its scrollback.
+- **Panes side by side:** choose **⋮ → Terminal width → 160 columns**, and zellij lays out two 80-column panes; swipe sideways to look from one to the other. Or pinch the text smaller.
+- **With tmux instead of zellij:** turn its mouse on (`set -g mouse on` in `~/.tmux.conf`) so that swiping scrolls. Without it, swipes do nothing in tmux; use **PgUp** and **PgDn** (Ctrl+b then PgUp enters tmux's scrollback).
 - **Watch an agent work:** turn on *Keep screen on* for the host, or in the ⋮ menu of the terminal, so the phone doesn't lock while you read along.
 - **Hand files to an agent:** in the terminal's ⋮ menu choose *Files (SFTP)*, open the folder, tap **Upload**, then **Copy path** in the snackbar and paste it into your message. To fetch a result, tap the file and choose *Download to phone* (Android) or *Save or share…* (iPhone).
 - **Get notified:** to make your phone vibrate when an agent needs you, set Claude Code's notifications to the terminal bell. Run `/config` and set the notification channel to `terminal_bell`.
@@ -116,7 +126,11 @@ lib/
   screens/sftp_screen.dart      file browser and transfers
   services/remote_files.dart    SFTP operations, paths, progress
   widgets/extra_keys.dart       Esc/Tab/Ctrl/Alt/arrows row
+  widgets/touch_terminal.dart   taps, swipes, pinch and sideways panning
+  widgets/empty_state.dart      what an empty screen shows
+  theme.dart                    the app's colours (from the icon)
   version.dart                  version shown in the About dialog
+third_party/xterm/              xterm.dart (terminal emulator) with two fixes, see its README
 tool/setup_platforms.py         creates android/ and ios/, with the icon and signing setup
 tool/make_icon.py               draws the icon and store graphics (assets/icon, fastlane/)
 tool/screenshots/               renders the store screenshots from the real screens

@@ -1,0 +1,715 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:dartssh2/dartssh2.dart';
+import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:pocket_ssh/models/host.dart';
+import 'package:pocket_ssh/screens/terminal_screen.dart';
+import 'package:pocket_ssh/theme.dart';
+import 'package:pocket_ssh/widgets/touch_terminal.dart';
+import 'package:xterm/xterm.dart';
+
+/// What the screens below show: a shell with a long scrollback, a program
+/// in the alternate screen that asked for the mouse (as zellij does), and
+/// one that didn't (as less does).
+const screens = {
+  'shell': '',
+  'mouse': r'\e[?1049h\e[?1000h\e[?1006h\e[2J\e[Hzellij-like screen',
+  'alt': r'\e[?1049h\e[2J\e[Hless-like screen',
+  'wide': r'$ ',
+};
+
+/// A mouse-wheel report (SGR), as zellij asks for: 64 up, 65 down.
+final wheel = RegExp(r'\x1b\[<(64|65);\d+;\d+M');
+
+/// A left-button press or release (SGR).
+final press = RegExp(r'\x1b\[<0;\d+;\d+M');
+final release = RegExp(r'\x1b\[<0;\d+;\d+m');
+
+/// The terminal screen against a local SSH server; runs when
+/// POCKET_SSH_TEST_PYTHON names a Python that has asyncssh.
+void main() {
+  final python = Platform.environment['POCKET_SSH_TEST_PYTHON'];
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  late Directory dir;
+  late Process server;
+  late int port;
+  final input = <String, StringBuffer>{}; // user -> what the app sent
+  final sizes = <String, List<(int, int)>>{}; // user -> window sizes
+  final storage = <String, String>{};
+
+  setUpAll(() async {
+    if (python == null) return;
+    dir = await Directory.systemTemp.createTemp('pocket_ssh_terminal');
+    final shell = StringBuffer();
+    for (var i = 1; i <= 200; i++) {
+      shell.write('line $i of the agent\'s answer\\n');
+    }
+    shell.write(r'$ ');
+    for (final e in {...screens, 'shell': shell.toString()}.entries) {
+      await File('${dir.path}/${e.key}.txt').writeAsString(e.value);
+    }
+    server = await Process.start(python, ['test/fixtures/sftp_server.py', dir.path, '--screens', dir.path]);
+    var key = '';
+    final ready = Completer<void>();
+    server.stdout.transform(utf8.decoder).transform(const LineSplitter()).listen((l) {
+      final parts = l.split(' ');
+      switch (parts.first) {
+        case 'HOSTKEY':
+          key = l.substring(8);
+        case 'PORT':
+          port = int.parse(parts[1]);
+          storage['known_hosts_v1'] = '${SSHKnownHosts.hostName('127.0.0.1', port: port)} $key\n';
+          if (!ready.isCompleted) ready.complete();
+        case 'INPUT':
+          final bytes = <int>[
+            for (var i = 0; i < parts[2].length; i += 2) int.parse(parts[2].substring(i, i + 2), radix: 16),
+          ];
+          (input[parts[1]] ??= StringBuffer()).write(utf8.decode(bytes));
+        case 'SIZE':
+          (sizes[parts[1]] ??= []).add((int.parse(parts[2]), int.parse(parts[3])));
+      }
+    });
+    server.stderr.transform(utf8.decoder).listen(stderr.write);
+    await ready.future.timeout(const Duration(seconds: 20));
+  });
+
+  tearDownAll(() async {
+    if (python == null) return;
+    server.kill();
+    await dir.delete(recursive: true);
+  });
+
+  setUp(() {
+    final keep = storage['known_hosts_v1'];
+    storage
+      ..clear()
+      ..['known_hosts_v1'] = keep ?? '';
+    input.clear();
+    sizes.clear();
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(const MethodChannel('plugins.it_nomads.com/flutter_secure_storage'), (
+      call,
+    ) async {
+      final args = (call.arguments as Map?) ?? {};
+      final key = args['key'] as String?;
+      switch (call.method) {
+        case 'read':
+          return storage[key];
+        case 'write':
+          storage[key!] = args['value'] as String;
+        case 'readAll':
+          return storage;
+        case 'containsKey':
+          return storage.containsKey(key);
+      }
+      return null;
+    });
+    messenger.setMockMethodCallHandler(
+      const MethodChannel('dev.fluttercommunity.plus/wakelock_plus'),
+      (call) async => null,
+    );
+  });
+
+  /// Lets real network I/O run, then rebuilds.
+  Future<void> settle(WidgetTester tester, {int rounds = 10}) async {
+    for (var i = 0; i < rounds; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 30)));
+      await tester.pump(const Duration(milliseconds: 30));
+    }
+  }
+
+  String sent(String user) => input[user]?.toString() ?? '';
+
+  /// Calls to the platform's text input: the on-screen keyboard.
+  List<String> keyboardCalls(WidgetTester tester) => [
+        for (final c in tester.testTextInput.log)
+          if (c.method == 'TextInput.show' || c.method == 'TextInput.setClient') c.method,
+      ];
+
+  bool terminalFocused() => FocusManager.instance.primaryFocus?.debugLabel == 'terminal';
+
+  /// Opens the terminal on a phone-sized screen and waits for the login;
+  /// [themed]: with the app's light and dark themes, as the app has them.
+  Future<Host> open(WidgetTester tester, String user, {bool themed = false}) async {
+    tester.view.physicalSize = const Size(1080, 2400);
+    tester.view.devicePixelRatio = 2.625;
+    addTearDown(tester.view.reset);
+    final host = Host(id: 'h-$user', hostname: '127.0.0.1', port: port, username: user, password: 'pw');
+    final screen = TerminalScreen(host: host);
+    await tester.pumpWidget(
+      themed
+          ? MaterialApp(theme: appTheme(Brightness.light), darkTheme: appTheme(Brightness.dark), home: screen)
+          : MaterialApp(home: screen),
+    );
+    for (var i = 0; i < 100 && find.text(host.address).evaluate().isEmpty; i++) {
+      await settle(tester, rounds: 1);
+    }
+    expect(find.text(host.address), findsOneWidget, reason: 'logged in');
+    await settle(tester);
+    return host;
+  }
+
+  Future<void> close(WidgetTester tester) async {
+    await tester.pumpWidget(const SizedBox());
+    await settle(tester, rounds: 3);
+  }
+
+  /// The terminal's area on screen (the terminal itself may be wider).
+  Finder terminal() => find.byType(TouchTerminal);
+
+  double lineHeight() => terminalCellSize(14, TextScaler.noScaling).height;
+
+  /// A swipe the way a finger does it: it rests a moment, then moves.
+  Future<void> slowSwipe(WidgetTester tester, Offset from, Offset by) async {
+    final g = await tester.startGesture(from);
+    await tester.pump(const Duration(milliseconds: 200)); // past the tap's 0.1 s
+    for (var i = 1; i <= 10; i++) {
+      await g.moveBy(by / 10);
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    await g.up();
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('connecting, taps, long-presses, swipes and the keys row never open the keyboard', (tester) async {
+    tester.testTextInput.log.clear();
+    await open(tester, 'shell');
+    expect(keyboardCalls(tester), isEmpty, reason: 'after connecting');
+    expect(terminalFocused(), isTrue, reason: 'a hardware keyboard still types into the terminal');
+
+    final center = tester.getCenter(terminal());
+    await tester.tapAt(center);
+    await tester.pumpAndSettle();
+    expect(keyboardCalls(tester), isEmpty, reason: 'after a tap');
+    expect(find.textContaining('keyboard button'), findsOneWidget, reason: 'the first tap explains the button');
+
+    await slowSwipe(tester, center, const Offset(0, 300));
+    expect(keyboardCalls(tester), isEmpty, reason: 'after a swipe');
+
+    await tester.longPressAt(center);
+    await tester.pumpAndSettle();
+    expect(keyboardCalls(tester), isEmpty, reason: 'after a long press');
+
+    await tester.fling(terminal(), const Offset(0, -400), 2000);
+    await tester.pumpAndSettle();
+    expect(tester.getBottomLeft(find.textContaining('keyboard button')).dy, lessThan(tester.getTopLeft(find.text('Esc')).dy),
+        reason: 'messages stay clear of the keys row');
+    await tester.tap(find.text('Esc'));
+    await tester.pumpAndSettle();
+    expect(keyboardCalls(tester), isEmpty, reason: 'after the keys row');
+    await settle(tester);
+    expect(sent('shell'), '\x1b', reason: 'only the Esc key reached the server');
+    await close(tester);
+  }, skip: python == null);
+
+  testWidgets('the keyboard button shows and hides the keyboard, and follows the system', (tester) async {
+    await open(tester, 'shell');
+    tester.testTextInput.log.clear();
+
+    await tester.tap(find.byTooltip('Show keyboard'));
+    await tester.pumpAndSettle();
+    expect(keyboardCalls(tester), containsAll(['TextInput.setClient', 'TextInput.show']));
+    final config = tester.testTextInput.log.firstWhere((c) => c.method == 'TextInput.setClient').arguments[1] as Map;
+    expect(config['autocorrect'], isFalse);
+    expect(find.byTooltip('Hide keyboard'), findsOneWidget);
+    expect(tester.testTextInput.hasAnyClients, isTrue);
+
+    tester.testTextInput.enterText('  ls'); // xterm's two spaces, then the text
+    await settle(tester);
+    expect(sent('shell'), 'ls');
+
+    // A tap while it is open leaves it open.
+    await tester.tapAt(tester.getCenter(terminal()));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Hide keyboard'), findsOneWidget);
+
+    tester.testTextInput.log.clear();
+    await tester.tap(find.byTooltip('Hide keyboard'));
+    await tester.pumpAndSettle();
+    expect(tester.testTextInput.log.map((c) => c.method), contains('TextInput.hide'));
+    expect(tester.testTextInput.hasAnyClients, isFalse);
+    expect(find.byTooltip('Show keyboard'), findsOneWidget);
+    expect(terminalFocused(), isTrue);
+
+    // A menu borrows the focus and gives it back, with the keyboard.
+    await tester.tap(find.byTooltip('Show keyboard'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('More'));
+    await tester.pumpAndSettle();
+    await tester.tapAt(const Offset(20, 300)); // outside the menu: closes it
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Hide keyboard'), findsOneWidget);
+    expect(tester.testTextInput.hasAnyClients, isTrue);
+    await tester.tap(find.byTooltip('Hide keyboard'));
+    await tester.pumpAndSettle();
+
+    // Open again, then the system's back gesture closes it.
+    await tester.tap(find.byTooltip('Show keyboard'));
+    await tester.pumpAndSettle();
+    tester.view.viewInsets = const FakeViewPadding(bottom: 800);
+    await tester.pump();
+    tester.view.viewInsets = FakeViewPadding.zero;
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Show keyboard'), findsOneWidget, reason: 'the button follows');
+    expect(tester.testTextInput.hasAnyClients, isFalse);
+
+    tester.testTextInput.log.clear();
+    await tester.tapAt(tester.getCenter(terminal()));
+    await tester.pumpAndSettle();
+    expect(keyboardCalls(tester), isEmpty, reason: 'and a tap does not bring it back');
+    await close(tester);
+  }, skip: python == null);
+
+  testWidgets('a hardware keyboard types into the terminal while the on-screen one is hidden', (tester) async {
+    tester.testTextInput.log.clear();
+    await open(tester, 'shell');
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyL);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await settle(tester);
+    expect(sent('shell'), 'l\r');
+    expect(keyboardCalls(tester), isEmpty);
+    await close(tester);
+  }, skip: python == null);
+
+  testWidgets('the compose bar keeps the keyboard while the terminal is scrolled', (tester) async {
+    await open(tester, 'shell');
+    // As when the screen opens with nothing focused yet.
+    FocusManager.instance.primaryFocus?.unfocus();
+    await tester.pump();
+    await tester.tap(find.byTooltip('Compose bar'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Hide keyboard'), findsOneWidget, reason: 'the compose bar has the keyboard');
+
+    await slowSwipe(tester, tester.getCenter(terminal()), const Offset(0, 300));
+    await tester.tapAt(tester.getCenter(terminal()));
+    await tester.pumpAndSettle();
+    expect(FocusManager.instance.primaryFocus, isNot(predicate((n) => terminalFocused())));
+    expect(find.byTooltip('Hide keyboard'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Hide keyboard'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Show keyboard'), findsOneWidget);
+    expect(terminalFocused(), isTrue);
+    await close(tester);
+  }, skip: python == null);
+
+  testWidgets('with the mouse on, a swipe sends one wheel event per three lines, and a tap a click', (tester) async {
+    await open(tester, 'mouse');
+    final center = tester.getCenter(terminal());
+    const distance = 400.0;
+
+    await slowSwipe(tester, center, const Offset(0, -distance)); // finger up: later lines
+    await settle(tester);
+    final up = sent('mouse');
+    final events = wheel.allMatches(up).toList();
+    final lines = distance / lineHeight();
+    expect(events, isNotEmpty);
+    expect(events.every((m) => m.group(1) == '65'), isTrue, reason: 'wheel down');
+    expect(events.length, lessThanOrEqualTo(lines / 3 + 1), reason: 'not one per line');
+    expect(events.length, greaterThanOrEqualTo(lines / 3 - 2));
+    expect(press.hasMatch(up), isFalse, reason: 'the swipe was no click');
+    expect(up.replaceAll(wheel, ''), isEmpty, reason: 'nothing else, no arrow keys');
+    final wheelCell = RegExp(r';(\d+;\d+)M').firstMatch(events.first.group(0)!)!.group(1);
+
+    input.clear();
+    await slowSwipe(tester, center, const Offset(0, 200));
+    await settle(tester);
+    expect(wheel.allMatches(sent('mouse')).every((m) => m.group(1) == '64'), isTrue, reason: 'wheel up');
+
+    // Sticky Ctrl is for the next key, not for the click.
+    input.clear();
+    await tester.tap(find.text('Ctrl'));
+    await tester.pump();
+    await tester.tapAt(center);
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyC);
+    await settle(tester);
+    final click = sent('mouse');
+    expect(press.firstMatch(click)?.start, 0, reason: 'a press, unchanged: $click');
+    // The swipe's wheel events went to the cell where it started, the same
+    // cell a tap there clicks (zellij scrolls the pane under the finger).
+    expect(RegExp(r'<0;(\d+;\d+)M').firstMatch(click)!.group(1), wheelCell);
+    expect(release.hasMatch(click), isTrue);
+    expect(click.endsWith('\x03'), isTrue, reason: 'then Ctrl+C');
+    await close(tester);
+  }, skip: python == null);
+
+  testWidgets('the first swipe after re-entering a program or a pinch scrolls a step, the right way', (tester) async {
+    await open(tester, 'mouse');
+    final center = tester.getCenter(terminal());
+    final t = tester.widget<TouchTerminal>(terminal()).terminal;
+
+    /// Scrolls a long way down (finger up), as through a long agent session,
+    /// then [change]s something, then swipes a few lines up: that must send
+    /// a wheel-up step or two, not a burst left from before.
+    Future<void> check(String what, Future<void> Function() change) async {
+      for (var i = 0; i < 4; i++) {
+        await slowSwipe(tester, center, const Offset(0, -500));
+      }
+      await settle(tester);
+      expect(wheel.allMatches(sent('mouse')), isNotEmpty);
+      await change();
+      input.clear();
+      await slowSwipe(tester, center, Offset(0, lineHeight() * 4)); // a few lines up
+      await settle(tester);
+      final events = wheel.allMatches(sent('mouse')).map((m) => m.group(1)).toList();
+      expect(events, isNotEmpty, reason: what);
+      expect(events, everyElement('64'), reason: '$what: wheel up only: $events');
+      expect(events.length, lessThanOrEqualTo(2), reason: '$what: a step or two, not a burst: $events');
+    }
+
+    // The program leaves the alternate screen and comes back (zellij
+    // detached and attached again, vim quit and reopened).
+    await check('after re-entering', () async {
+      t.write('\x1b[?1049l'); // back in the shell for a while
+      await tester.pumpAndSettle();
+      t.write('\x1b[?1049h\x1b[?1000h\x1b[?1006h');
+      await tester.pumpAndSettle();
+    });
+    // The same, both arriving before the next frame (a burst after a stall).
+    await check('after re-entering within one frame', () async {
+      t.write('\x1b[?1049l');
+      t.write('\x1b[?1049h\x1b[?1000h\x1b[?1006h');
+      await tester.pumpAndSettle();
+    });
+    // A pinch to a smaller and to a larger font.
+    for (final size in [10.0, 24.0]) {
+      await check('after a pinch to $size pt', () async {
+        tester.widget<TouchTerminal>(terminal()).onFontSize(size);
+        await tester.pumpAndSettle();
+        await settle(tester);
+        expect(tester.widget<TouchTerminal>(terminal()).fontSize, size);
+      });
+    }
+    await close(tester);
+  }, skip: python == null);
+
+  testWidgets('swipes still scroll the program after the terminal is rebuilt', (tester) async {
+    await open(tester, 'mouse');
+    final center = tester.getCenter(terminal());
+
+    Future<void> expectWheel(String after) async {
+      input.clear();
+      await slowSwipe(tester, center, const Offset(0, -300));
+      await settle(tester);
+      expect(wheel.allMatches(sent('mouse')), isNotEmpty, reason: 'wheel events after $after');
+    }
+
+    ScrollBehavior behavior() => tester
+        .widget<ScrollConfiguration>(find.descendant(of: terminal(), matching: find.byType(ScrollConfiguration)).first)
+        .behavior;
+    final before = behavior();
+
+    // Each of these rebuilds the terminal. The scroll behaviour must stay the
+    // same (or equal), or the scroll view gets a new position that xterm
+    // never listens to, and swipes stop reaching zellij for good.
+    await tester.tap(find.text('Ctrl'));
+    await tester.pump();
+    await tester.tap(find.text('Ctrl'));
+    await tester.pump();
+    expect(identical(behavior(), before), isTrue, reason: 'the same scroll behaviour after a rebuild');
+    await expectWheel('toggling Ctrl');
+
+    await tester.tap(find.byTooltip('Show keyboard'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Hide keyboard'));
+    await tester.pumpAndSettle();
+    await expectWheel('showing and hiding the keyboard');
+
+    await tester.tap(find.byTooltip('More'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Terminal width…'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('At least 160 columns'));
+    await tester.pumpAndSettle();
+    await settle(tester);
+    expect(sizes['mouse']!.last.$1, 160);
+    await expectWheel('making the terminal wider');
+    await close(tester);
+  }, skip: python == null);
+
+  testWidgets('swipes still scroll the program after a dark-mode switch or a new pixel ratio', (tester) async {
+    await open(tester, 'mouse', themed: true);
+    addTearDown(tester.platformDispatcher.clearPlatformBrightnessTestValue);
+
+    Future<void> expectWheel(String after) async {
+      input.clear();
+      await slowSwipe(tester, tester.getCenter(terminal()), const Offset(0, -300));
+      await settle(tester);
+      expect(wheel.allMatches(sent('mouse')), isNotEmpty, reason: 'wheel events after $after');
+    }
+
+    // Each gives xterm's scroll view a new scroll position (the theme and
+    // the pixel ratio are things a Scrollable depends on); its listener must
+    // follow, or swipes stop reaching zellij for good.
+    await expectWheel('opening');
+    tester.platformDispatcher.platformBrightnessTestValue = Brightness.dark;
+    await tester.pumpAndSettle();
+    await expectWheel('switching to dark mode');
+    tester.platformDispatcher.platformBrightnessTestValue = Brightness.light;
+    await tester.pumpAndSettle();
+    await expectWheel('switching back to light mode');
+    tester.view.devicePixelRatio = 3.0;
+    await tester.pumpAndSettle();
+    await settle(tester);
+    await expectWheel('a new pixel ratio');
+    await close(tester);
+  }, skip: python == null);
+
+  test('the scroll physics compare equal when rebuilt from the same parent', () {
+    const parent = BouncingScrollPhysics(parent: RangeMaintainingScrollPhysics());
+    // Not const: a build makes a new object each time.
+    final a = OnlyWhenScrollablePhysics(parent: [parent].first);
+    final b = OnlyWhenScrollablePhysics(parent: [parent].first);
+    expect(identical(a, b), isFalse);
+    expect(a, b);
+    expect(a.hashCode, b.hashCode);
+    expect(a == const OnlyWhenScrollablePhysics(parent: ClampingScrollPhysics()), isFalse);
+    expect(a == const OnlyWhenScrollablePhysics(), isFalse);
+  });
+
+  testWidgets("a mouse's wheel scrolls where its pointer is, not where a finger last touched", (tester) async {
+    await open(tester, 'mouse');
+    final rect = tester.getRect(terminal());
+    final touched = rect.topLeft + const Offset(40, 60);
+    final pointer = rect.center + const Offset(60, 120);
+
+    // The cells a tap clicks at the two places.
+    Future<String?> tapCell(Offset at) async {
+      input.clear();
+      await tester.tapAt(at);
+      await tester.pumpAndSettle();
+      await settle(tester);
+      return RegExp(r'<0;(\d+;\d+)M').firstMatch(sent('mouse'))?.group(1);
+    }
+
+    final pointerCell = await tapCell(pointer);
+    final touchedCell = await tapCell(touched); // and the last touch is here
+    expect(touchedCell, isNotNull);
+    expect(pointerCell, isNot(touchedCell));
+
+    // Then a mouse wheel turns with its pointer elsewhere.
+    input.clear();
+    final mouse = TestPointer(7, PointerDeviceKind.mouse);
+    await tester.sendEventToBinding(mouse.hover(pointer));
+    await tester.sendEventToBinding(mouse.scroll(const Offset(0, 120)));
+    await tester.pumpAndSettle();
+    await settle(tester);
+    final events = wheel.allMatches(sent('mouse')).toList();
+    expect(events, isNotEmpty);
+    expect(RegExp(r';(\d+;\d+)M').firstMatch(events.first.group(0)!)!.group(1), pointerCell);
+    await close(tester);
+  }, skip: python == null);
+
+  testWidgets('in a full-screen program without the mouse, a swipe sends nothing and says why', (tester) async {
+    await open(tester, 'alt');
+    await slowSwipe(tester, tester.getCenter(terminal()), const Offset(0, -300));
+    await settle(tester);
+    expect(sent('alt'), isEmpty, reason: 'no arrow keys');
+    expect(find.textContaining("doesn't scroll by swiping"), findsOneWidget);
+    await close(tester);
+  }, skip: python == null);
+
+  testWidgets('a swipe scrolls back through the output; a button jumps to the end', (tester) async {
+    await open(tester, 'shell');
+    expect(find.byTooltip('Jump to the end'), findsNothing);
+    await tester.fling(terminal(), const Offset(0, 600), 3000);
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Jump to the end'), findsOneWidget);
+    await tester.tap(find.byTooltip('Jump to the end'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Jump to the end'), findsNothing);
+    expect(sent('shell'), isEmpty, reason: 'the button is no tap on the terminal');
+    await close(tester);
+  }, skip: python == null);
+
+  testWidgets('pinching sets the font size once, when the fingers lift', (tester) async {
+    final host = await open(tester, 'shell');
+    final before = sizes['shell']!.last;
+    final center = tester.getCenter(terminal());
+    final a = await tester.startGesture(center - const Offset(0, 50));
+    final b = await tester.startGesture(center + const Offset(0, 50), pointer: 9);
+    for (var i = 0; i < 5; i++) {
+      await a.moveBy(const Offset(0, -10));
+      await b.moveBy(const Offset(0, 10));
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    await settle(tester, rounds: 3);
+    expect(find.textContaining('pt ·'), findsOneWidget, reason: 'the new size is previewed');
+    expect(sizes['shell']!.last, before, reason: 'the server is not resized during the pinch');
+    await a.up();
+    await b.up();
+    await tester.pumpAndSettle();
+    await settle(tester);
+    expect(storage['pref_font_${host.id}'], '28.0'); // 100 → 300 px apart: 3 × 14, at most 32...
+    expect(find.textContaining('pt ·'), findsNothing);
+    expect(sizes['shell']!.length, 2, reason: 'one resize');
+    expect(sizes['shell']!.last.$1, lessThan(before.$1));
+    await close(tester);
+  }, skip: python == null);
+
+  testWidgets('a wider terminal pans sideways and back to the cursor when typing', (tester) async {
+    final host = await open(tester, 'wide');
+    final columns = sizes['wide']!.last.$1;
+    expect(columns, lessThan(80), reason: 'a phone fits fewer than 80 columns');
+
+    await tester.tap(find.byTooltip('More'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Terminal width…'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('At least 160 columns'));
+    await tester.pumpAndSettle();
+    await settle(tester);
+    expect(sizes['wide']!.last.$1, 160);
+    expect(storage['pref_columns_${host.id}'], '160');
+    expect(find.textContaining('160 columns'), findsOneWidget, reason: 'the app bar says so');
+
+    ScrollPosition sideways() => tester
+        .stateList<ScrollableState>(find.byType(Scrollable))
+        .firstWhere((s) => s.position.axis == Axis.horizontal && s.widget.controller != null)
+        .position;
+    await slowSwipe(tester, tester.getCenter(terminal()), const Offset(-300, 0));
+    expect(sideways().pixels, greaterThan(250));
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyX);
+    await tester.pump();
+    expect(sideways().pixels, 0, reason: 'back to the prompt, at the left');
+    await settle(tester);
+    expect(sent('wide'), 'x');
+
+    // A paste (here bracketed, as in Claude Code or a shell) also brings the
+    // view back to the cursor.
+    await slowSwipe(tester, tester.getCenter(terminal()), const Offset(-300, 0));
+    expect(sideways().pixels, greaterThan(250));
+    final t = tester.widget<TouchTerminal>(terminal()).terminal;
+    t.write('\x1b[?2004h');
+    t.paste('hi');
+    await tester.pump();
+    expect(sideways().pixels, 0, reason: 'a paste pans back to the cursor');
+    await close(tester);
+  }, skip: python == null);
+
+  group('TouchWheelMouseHandler', () {
+    String? wheelAt(TouchWheelMouseHandler h, TerminalMouseButton b, Terminal t) => h(TerminalMouseEvent(
+          button: b,
+          buttonState: TerminalMouseButtonState.down,
+          position: const CellOffset(1, 1),
+          state: t,
+          platform: TerminalTargetPlatform.android,
+        ));
+
+    test('passes one wheel event in three, starting with the first', () {
+      final t = Terminal()..write('\x1b[?1000h\x1b[?1006h');
+      final h = TouchWheelMouseHandler();
+      final out = [for (var i = 0; i < 7; i++) wheelAt(h, TerminalMouseButton.wheelDown, t)];
+      expect(out.map((o) => o != null), [true, false, false, true, false, false, true]);
+      expect(out.first, '\x1b[<65;2;2M', reason: 'the wheel, not Shift+wheel (69)');
+      // A change of direction scrolls at once.
+      expect(wheelAt(h, TerminalMouseButton.wheelUp, t), '\x1b[<64;2;2M');
+    });
+
+    test('clicks pass unchanged; nothing without mouse reporting', () {
+      final t = Terminal()..write('\x1b[?1000h\x1b[?1006h');
+      final h = TouchWheelMouseHandler();
+      expect(
+        h(TerminalMouseEvent(
+          button: TerminalMouseButton.left,
+          buttonState: TerminalMouseButtonState.down,
+          position: const CellOffset(0, 0),
+          state: t,
+          platform: TerminalTargetPlatform.android,
+        )),
+        '\x1b[<0;1;1M',
+      );
+      expect(wheelAt(TouchWheelMouseHandler(), TerminalMouseButton.wheelDown, Terminal()), isNull);
+    });
+
+    test('each new touch scrolls at once, even in the same direction', () {
+      final t = Terminal()..write('\x1b[?1000h\x1b[?1006h');
+      final h = TouchWheelMouseHandler();
+      expect(wheelAt(h, TerminalMouseButton.wheelDown, t), isNotNull);
+      expect(wheelAt(h, TerminalMouseButton.wheelDown, t), isNull); // same swipe
+      h.touchStarted(const CellOffset(1, 1)); // a new, short swipe
+      expect(wheelAt(h, TerminalMouseButton.wheelDown, t), isNotNull);
+    });
+
+    test('the wheel is reported where the finger touched', () {
+      final t = Terminal()..write('\x1b[?1000h\x1b[?1006h');
+      final h = TouchWheelMouseHandler()..touchStarted(const CellOffset(30, 5));
+      // xterm's own position for the wheel is computed from the screen
+      // position, rows too low; the touched cell is used instead.
+      expect(wheelAt(h, TerminalMouseButton.wheelUp, t), '\x1b[<64;31;6M');
+    });
+
+    test('rows count from the top of the screen, not of the scrollback', () {
+      final t = Terminal(maxLines: 1000);
+      for (var i = 0; i < 100; i++) {
+        t.write('line $i\r\n');
+      }
+      t.write('\x1b[?1000h\x1b[?1006h'); // e.g. fzf --height, in the main screen
+      final top = t.buffer.lines.length - t.viewHeight;
+      expect(top, greaterThan(0));
+      final h = TouchWheelMouseHandler();
+      String? click(int row) => h(TerminalMouseEvent(
+            button: TerminalMouseButton.left,
+            buttonState: TerminalMouseButtonState.down,
+            position: CellOffset(4, row),
+            state: t,
+            platform: TerminalTargetPlatform.android,
+          ));
+      expect(click(top + 2), '\x1b[<0;5;3M', reason: 'the third row on screen');
+      // Scrolled back above the screen: no such row for the program, so no
+      // click (the tap is a plain tap), not one on the screen's top row.
+      expect(click(top - 1), isNull);
+      h.touchStarted(CellOffset(4, top + 7));
+      expect(wheelAt(h, TerminalMouseButton.wheelDown, t), '\x1b[<65;5;8M');
+    });
+  });
+
+  test("the terminal's own replies are not typing", () {
+    for (final reply in [
+      '\x1b[?1;2c',
+      '\x1b[>0;276;0c',
+      '\x1b[24;80R',
+      '\x1b[0n',
+      '\x1b[8;24;80t', // window size
+      '\x1b]11;rgb:0000/0000/0000\x1b\\',
+    ]) {
+      expect(isAutomaticReply(reply), isTrue, reason: reply);
+      expect(isTerminalReport(reply), isTrue, reason: reply);
+    }
+    for (final typed in ['a', '\x1b[A', '\x1b[3~', '\r', '\x1bOR', '\x1bP', '\x1b]']) { // Alt+P, Alt+]
+      expect(isAutomaticReply(typed), isFalse, reason: typed);
+      expect(isTerminalReport(typed), isFalse, reason: typed);
+    }
+  });
+
+  test('mouse reports in each encoding', () {
+    const at = CellOffset(0, 0); // top left: column 1, row 1
+    expect(mouseReport(0, at, MouseReportMode.sgr), '\x1b[<0;1;1M');
+    expect(mouseReport(0, at, MouseReportMode.sgr, release: true), '\x1b[<0;1;1m');
+    expect(mouseReport(0, at, MouseReportMode.normal), '\x1b[M !!', reason: 'row 1, not 2');
+    expect(mouseReport(0, at, MouseReportMode.normal, release: true), '\x1b[M#!!');
+    expect(mouseReport(65, at, MouseReportMode.normal), '\x1b[Ma!!');
+    expect(mouseReport(64, at, MouseReportMode.urxvt), '\x1b[96;1;1M');
+    expect(mouseReport(0, const CellOffset(230, 0), MouseReportMode.normal), isNull);
+  });
+
+  test('terminal width: fit, or at least the columns asked for', () {
+    const cell = Size(10, 20);
+    expect(terminalWidth(columns: 0, available: 400, cell: cell), 400);
+    expect(terminalWidth(columns: 80, available: 400, cell: cell), 80 * 10 + 8.5);
+    expect(terminalWidth(columns: 30, available: 400, cell: cell), 400, reason: 'never narrower than the screen');
+    expect(columnsIn(terminalWidth(columns: 120, available: 400, cell: cell), cell), 120);
+    expect(isTerminalReport('\x1b[<0;1;1M'), isTrue);
+    expect(isTerminalReport('\x1b[200~hi\x1b[201~'), isTrue);
+    expect(isTerminalReport('c'), isFalse);
+  });
+}

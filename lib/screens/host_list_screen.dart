@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../models/host.dart';
 import '../version.dart';
 import '../services/store.dart';
+import '../widgets/empty_state.dart';
 import 'host_edit_screen.dart';
 import 'known_hosts_screen.dart';
 import 'terminal_screen.dart';
@@ -171,11 +172,13 @@ class _HostListScreenState extends State<HostListScreen> {
           ),
         ],
       ),
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: () => _addOrEdit(),
-        icon: const Icon(Icons.add),
-        label: const Text('Add host'),
-      ),
+      floatingActionButton: _hosts.isEmpty
+          ? null
+          : FloatingActionButton.extended(
+              onPressed: () => _addOrEdit(),
+              icon: const Icon(Icons.add),
+              label: const Text('Add host'),
+            ),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : _hosts.isEmpty
@@ -190,11 +193,12 @@ class _HostListScreenState extends State<HostListScreen> {
                       leading: CircleAvatar(
                         child: Icon(h.auth == AuthMethod.key ? Icons.key : Icons.terminal),
                       ),
-                      title: Text(h.title),
-                      subtitle: Text(h.address),
+                      title: Text(h.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+                      subtitle: Text(h.address, maxLines: 1, overflow: TextOverflow.ellipsis),
                       onTap: () => _connect(h),
                       onLongPress: () => _addOrEdit(h),
                       trailing: PopupMenuButton<String>(
+                        tooltip: 'More',
                         onSelected: (v) {
                           switch (v) {
                             case 'files':
@@ -220,22 +224,22 @@ class _HostListScreenState extends State<HostListScreen> {
     );
   }
 
-  Widget _empty() => Center(
-        child: Padding(
-          padding: const EdgeInsets.all(32),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(Icons.terminal, size: 64, color: Theme.of(context).colorScheme.primary),
-              const SizedBox(height: 16),
-              Text('No saved hosts yet', style: Theme.of(context).textTheme.titleLarge),
-              const SizedBox(height: 8),
-              const Text(
-                'Add a host to save its address and login, or tap ⚡ to connect once.',
-                textAlign: TextAlign.center,
-              ),
-            ],
+  Widget _empty() => EmptyState(
+        icon: Icons.terminal,
+        title: 'No saved hosts yet',
+        message: 'Save a server\'s address and login to connect with one tap, '
+            'or connect once without saving.',
+        actions: [
+          FilledButton.icon(
+            onPressed: () => _addOrEdit(),
+            icon: const Icon(Icons.add),
+            label: const Text('Add host'),
           ),
-        ),
+          OutlinedButton.icon(
+            onPressed: _quickConnect,
+            icon: const Icon(Icons.bolt),
+            label: const Text('Quick connect'),
+          ),
+        ],
       );
 }

@@ -10,7 +10,9 @@ import 'package:xterm/xterm.dart';
 
 import '../models/host.dart';
 import '../services/store.dart';
+import '../theme.dart';
 import '../widgets/extra_keys.dart';
+import '../widgets/touch_terminal.dart';
 import 'sftp_screen.dart';
 
 enum _Status { connecting, connected, closed }
@@ -46,17 +48,33 @@ class TerminalScreen extends StatefulWidget {
 }
 
 class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObserver {
-  final _terminal = Terminal(maxLines: 10000);
-  final _controller = TerminalController();
-  final _focus = FocusNode();
+  final _terminal = Terminal(maxLines: 10000, mouseHandler: TouchWheelMouseHandler());
+  // Taps reach programs as mouse clicks through TouchTerminal, which waits
+  // until a touch is certainly a tap; xterm's own handling would click at
+  // the start of a swipe.
+  final _controller = TerminalController(pointerInputs: const PointerInputs.none());
+  final _focus = FocusNode(debugLabel: 'terminal');
+  final _viewKey = GlobalKey<TerminalViewState>();
+  final _touchKey = GlobalKey<TouchTerminalState>();
 
   SSHClient? _client;
   SSHSession? _session;
   _Status _status = _Status.connecting;
   late String _title = widget.host.title;
   double _fontSize = 14;
+  int _columns = 0; // at least this many columns (pan sideways); 0 fits
   bool _ctrl = false;
   bool _alt = false;
+
+  /// Whether the terminal has the on-screen keyboard. Only the Keyboard
+  /// button turns this on; while it is off, the terminal listens to
+  /// hardware keys only, so no tap, swipe, connect or focus change can
+  /// bring the keyboard up.
+  bool _softKeyboard = false;
+  double _bottomInset = 0;
+  Timer? _insetTimer;
+  bool _tapHintShown = false;
+  bool _swipeHintShown = false;
 
   /// Each connection attempt gets a number, so callbacks from an older
   /// connection are ignored after a reconnect or disconnect.
@@ -73,6 +91,8 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
   bool _visible = true; // resumed, or inactive but on screen (split screen)
   int _retries = 0;
   Timer? _retryTimer;
+  DateTime? _retryAt; // shown as a countdown in the app bar
+  Timer? _countdown;
   static const _retryDelays = [2, 4, 8, 15, 30, 30];
 
   // Compose bar: a normal text field (autocorrect, dictation) whose text is
@@ -96,6 +116,12 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
       try {
         _session?.resizeTerminal(w, ht, pw, ph);
       } catch (_) {}
+      // The app bar shows the width of a terminal wider than the screen.
+      if (_columns > 0) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) setState(() {});
+        });
+      }
     };
     _terminal.onTitleChange = (t) {
       if (mounted) setState(() => _title = t.trim().isEmpty ? h.title : t.trim());
@@ -104,33 +130,147 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
     // to do this when it is waiting for you).
     _terminal.onBell = () => HapticFeedback.vibrate();
     WidgetsBinding.instance.addObserver(this);
+    _focus.addListener(_onTerminalFocus);
+    _composeFocus.addListener(_onComposeFocus);
     _loadPrefs();
     _connect();
   }
 
   Future<void> _loadPrefs() async {
     final size = double.tryParse(await Store.pref('font_${h.id}') ?? '');
+    final columns = int.tryParse(await Store.pref('columns_${h.id}') ?? '');
     final compose = await Store.pref('compose_open');
+    _tapHintShown = await Store.pref('keyboard_hint') == 'true';
     if (!mounted) return;
     setState(() {
       if (size != null) _fontSize = size;
+      if (columns != null) _columns = columns;
       _composeOpen = compose == 'true';
     });
   }
 
   void _setFontSize(double size) {
-    setState(() => _fontSize = size.clamp(6, 32).toDouble());
+    setState(() => _fontSize = size.clamp(minFontSize, maxFontSize).toDouble());
     Store.setPref('font_${h.id}', '$_fontSize');
+  }
+
+  void _setColumns(int columns) {
+    setState(() => _columns = columns);
+    Store.setPref('columns_${h.id}', '$columns');
   }
 
   void _toggleCompose() {
     setState(() => _composeOpen = !_composeOpen);
     Store.setPref('compose_open', '$_composeOpen');
     if (_composeOpen) {
+      // Opening the bar is asking to write: its text box takes the keyboard.
       _composeFocus.requestFocus();
-    } else {
-      _focus.requestFocus();
+    } else if (_composeFocus.hasFocus) {
+      _composeFocus.unfocus();
+      _focusTerminal();
     }
+  }
+
+  // --------------------------------------------------------------- keyboard
+
+  /// The keyboard is up for the terminal or for the compose bar.
+  bool get _keyboardOpen => _softKeyboard || _composeFocus.hasFocus;
+
+  void _toggleKeyboard() => _keyboardOpen ? _hideKeyboard() : _showKeyboard();
+
+  void _showKeyboard() {
+    setState(() => _softKeyboard = true);
+    // The terminal takes keyboard input from the next frame on.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_softKeyboard) return;
+      _focus.canRequestFocus = true;
+      _viewKey.currentState?.requestKeyboard();
+    });
+  }
+
+  void _hideKeyboard() {
+    setState(() => _softKeyboard = false);
+    if (_composeFocus.hasFocus) _composeFocus.unfocus();
+    _focusTerminal();
+    SystemChannels.textInput.invokeMethod<void>('TextInput.hide').catchError((Object _) {});
+  }
+
+  /// Gives the terminal the focus for a hardware keyboard. While
+  /// [_softKeyboard] is off this never opens the on-screen keyboard.
+  void _focusTerminal() {
+    _focus.canRequestFocus = true;
+    if (!_focus.hasFocus) _focus.requestFocus();
+  }
+
+  /// Whether no menu, dialog or other screen covers the terminal.
+  bool get _onTop => ModalRoute.of(context)?.isCurrent ?? true;
+
+  void _onTerminalFocus() {
+    // The compose bar took the focus, and with it the keyboard. (A menu, a
+    // dialog or the Files screen only borrow it: Flutter gives it back when
+    // they close, and the keyboard with it, as it was.)
+    if (!_focus.hasFocus && _softKeyboard && mounted && _onTop) setState(() => _softKeyboard = false);
+  }
+
+  void _onComposeFocus() {
+    if (!mounted) return;
+    // While the compose bar is being written in, touching the terminal (to
+    // scroll back through the agent's answer, say) must not take its
+    // focus, which would close the keyboard. Changed just after this focus
+    // notification: changing it during one upsets Flutter's focus manager.
+    scheduleMicrotask(() {
+      if (mounted) _focus.canRequestFocus = !_composeFocus.hasFocus;
+    });
+    setState(() {
+      if (_composeFocus.hasFocus) _softKeyboard = false;
+    });
+  }
+
+  @override
+  void didChangeMetrics() {
+    final view = View.maybeOf(context);
+    if (view == null) return;
+    final inset = view.viewInsets.bottom;
+    final was = _bottomInset;
+    _bottomInset = inset;
+    if (inset > 0) {
+      _insetTimer?.cancel();
+    } else if (was > 0) {
+      // The keyboard went away: closed with the back gesture or its own
+      // hide key. Wait a moment, as it also dips briefly when it switches
+      // from one text box to another.
+      _insetTimer?.cancel();
+      _insetTimer = Timer(const Duration(milliseconds: 300), _onKeyboardGone);
+    }
+  }
+
+  void _onKeyboardGone() {
+    // Not while something covers the terminal: that has its own keyboard.
+    if (!mounted || _bottomInset > 0 || !_onTop) return;
+    if (_softKeyboard) setState(() => _softKeyboard = false);
+    if (_composeFocus.hasFocus) {
+      _composeFocus.unfocus();
+      _focusTerminal();
+    }
+  }
+
+  /// The first tap on the terminal while the keyboard is hidden: users of
+  /// 1.4 and earlier expect a tap to bring it up.
+  void _onPlainTap() {
+    if (_tapHintShown || _keyboardOpen) return;
+    _tapHintShown = true;
+    Store.setPref('keyboard_hint', 'true');
+    _snack('The keyboard opens with the keyboard button at the top', seconds: 4);
+  }
+
+  void _onUnscrollableSwipe() {
+    if (_swipeHintShown) return;
+    _swipeHintShown = true;
+    _snack(
+      "This program doesn't scroll by swiping. Use PgUp and PgDn in the keys row, "
+      'or turn on its mouse support (tmux: set -g mouse on).',
+      seconds: 6,
+    );
   }
 
   @override
@@ -139,6 +279,7 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
     _visible = _foreground || state == AppLifecycleState.inactive;
     if (!_foreground) {
       _retryTimer?.cancel();
+      _stopCountdown();
       _syncWakelock();
       return;
     }
@@ -232,6 +373,8 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _retryTimer?.cancel();
+    _countdown?.cancel();
+    _insetTimer?.cancel();
     if (_wakelockOn) WakelockPlus.disable().catchError((Object _) {});
     _compose.dispose();
     _composeFocus.dispose();
@@ -248,6 +391,7 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
   Future<void> _connect() async {
     final gen = ++_generation;
     _retryTimer?.cancel();
+    _stopCountdown();
     _userClosed = false;
     _savedPasswordTried = false;
     setState(() => _status = _Status.connecting);
@@ -309,10 +453,11 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
         _openedFiles = true;
         _openFiles();
       }
-      // Not while the Files screen covers the terminal: the keyboard
-      // would pop up over it after an automatic reconnect.
-      if (ModalRoute.of(context)?.isCurrent ?? true) {
-        (_composeOpen ? _composeFocus : _focus).requestFocus();
+      // The focus, for a hardware keyboard; never the on-screen keyboard,
+      // and not while the Files screen covers the terminal or the compose
+      // bar is being written in.
+      if (_onTop && !_composeFocus.hasFocus) {
+        _focusTerminal();
       }
 
       const decoder = Utf8Decoder(allowMalformed: true);
@@ -359,9 +504,14 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
     _write('\r\n\x1b[${color}m$message\x1b[0m\r\n');
     if (_canAutoReconnect && _foreground && _retries < _retryDelays.length) {
       final delay = _retryDelays[_retries++];
-      _write('\x1b[90mReconnecting in $delay s… (press Enter to retry now)\x1b[0m\r\n');
+      _write('\x1b[90mReconnecting in $delay s… (press Enter or tap ⟳ to retry now)\x1b[0m\r\n');
       _retryTimer = Timer(Duration(seconds: delay), () {
+        _stopCountdown();
         if (mounted && _status == _Status.closed && _canAutoReconnect) _connect();
+      });
+      _retryAt = DateTime.now().add(Duration(seconds: delay));
+      _countdown = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (mounted) setState(() {});
       });
     } else {
       _write('\x1b[90mPress Enter or tap ⟳ to reconnect.\x1b[0m\r\n');
@@ -369,9 +519,16 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
     _syncWakelock();
   }
 
+  void _stopCountdown() {
+    _countdown?.cancel();
+    _countdown = null;
+    _retryAt = null;
+  }
+
   void _disconnect() {
     _userClosed = true;
     _retryTimer?.cancel();
+    _stopCountdown();
     _generation++;
     _session?.close();
     _client?.close();
@@ -503,15 +660,24 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
     }
     final session = _session;
     if (session == null) return;
-    if (_ctrl) data = _applyCtrl(data);
-    if (_alt) data = '\x1b$data';
-    if (_ctrl || _alt) {
-      setState(() {
-        _ctrl = false;
-        _alt = false;
-      });
+    // Mouse clicks, wheel events and pastes go as they are: sticky Ctrl and
+    // Alt wait for a key.
+    if (!isTerminalReport(data)) {
+      if (_ctrl) data = _applyCtrl(data);
+      if (_alt) data = '\x1b$data';
+      if (_ctrl || _alt) {
+        setState(() {
+          _ctrl = false;
+          _alt = false;
+        });
+      }
     }
-    session.write(Uint8List.fromList(utf8.encode(data)));
+    // What the user typed or pasted brings a panned view back to the cursor;
+    // mouse reports and the terminal's own replies don't.
+    if (!isMouseReport(data) && !isAutomaticReply(data)) _touchKey.currentState?.revealCursor();
+    // The oldest mouse encoding sends its numbers as single bytes.
+    final raw = data.startsWith('\x1b[M') && _terminal.mouseReportMode == MouseReportMode.normal;
+    session.write(Uint8List.fromList(raw ? latin1.encode(data) : utf8.encode(data)));
   }
 
   /// Turns a typed character into its control code, e.g. "c" → Ctrl+C.
@@ -555,9 +721,9 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
 
   Widget _composeBar() {
     return Material(
-      color: const Color(0xFF1E1E1E),
+      color: TerminalColors.panel,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(8, 6, 4, 2),
+        padding: const EdgeInsets.fromLTRB(8, 6, 0, 0),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [
@@ -570,17 +736,21 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
                 keyboardType: TextInputType.multiline,
                 textCapitalization: TextCapitalization.sentences,
                 style: const TextStyle(color: Colors.white, fontSize: 15),
-                cursorColor: Colors.greenAccent,
+                cursorColor: TerminalColors.accent,
                 decoration: InputDecoration(
                   isDense: true,
                   hintText: 'Write a message…',
-                  hintStyle: const TextStyle(color: Colors.white38),
+                  hintStyle: const TextStyle(color: Colors.white54),
                   filled: true,
-                  fillColor: const Color(0xFF2A2A2A),
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  fillColor: TerminalColors.field,
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
                   border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(10),
+                    borderRadius: BorderRadius.circular(12),
                     borderSide: BorderSide.none,
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: const BorderSide(color: TerminalColors.accent),
                   ),
                 ),
               ),
@@ -594,9 +764,10 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
                   HapticFeedback.selectionClick();
                   _sendCompose(enter: false);
                 },
-                child: const Padding(
-                  padding: EdgeInsets.all(10),
-                  child: Icon(Icons.send, color: Colors.greenAccent),
+                child: const SizedBox(
+                  width: 48,
+                  height: 48,
+                  child: Icon(Icons.send, color: TerminalColors.accent),
                 ),
               ),
             ),
@@ -627,11 +798,20 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
 
   void _write(String text) => _terminal.write(text);
 
-  void _snack(String text) {
+  /// The compose bar and the keys row, so messages don't cover them.
+  final _bottomBars = GlobalKey();
+
+  void _snack(String text, {int seconds = 2}) {
     if (!mounted) return;
+    final covered = _bottomBars.currentContext?.size?.height ?? extraKeysHeight;
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(content: Text(text), duration: const Duration(seconds: 2)));
+      ..showSnackBar(SnackBar(
+        content: Text(text),
+        duration: Duration(seconds: seconds),
+        behavior: SnackBarBehavior.floating,
+        margin: EdgeInsets.fromLTRB(12, 0, 12, covered + 8),
+      ));
   }
 
   Future<String?> _askText({
@@ -750,18 +930,73 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
 
   // ------------------------------------------------------------------- build
 
+  Future<void> _chooseWidth() async {
+    final choice = await showDialog<int>(
+      context: context,
+      builder: (ctx) => SimpleDialog(
+        title: const Text('Terminal width'),
+        children: [
+          const Padding(
+            padding: EdgeInsets.fromLTRB(24, 0, 24, 8),
+            child: Text(
+              'Wider than the screen, the terminal pans sideways with a swipe. '
+              'Pinch to change the text size instead.',
+            ),
+          ),
+          for (final w in terminalWidths)
+            ListTile(
+              contentPadding: const EdgeInsets.symmetric(horizontal: 24),
+              title: Text(w == 0 ? 'Fit the screen' : 'At least $w columns'),
+              trailing: w == _columns ? const Icon(Icons.check) : null,
+              onTap: () => Navigator.pop(ctx, w),
+            ),
+        ],
+      ),
+    );
+    if (choice != null && choice != _columns) _setColumns(choice);
+  }
+
+  // ------------------------------------------------------------------- build
+
+  ({String text, Color color}) get _statusLine {
+    final retryAt = _retryAt;
+    if (_status == _Status.closed && retryAt != null) {
+      final left = retryAt.difference(DateTime.now()).inSeconds + 1;
+      return (text: 'reconnecting in ${left.clamp(1, 99)} s', color: TerminalColors.connecting);
+    }
+    return switch (_status) {
+      _Status.connecting => (text: 'connecting…', color: TerminalColors.connecting),
+      _Status.connected => (
+          text: _columns > 0 ? '${h.address} · ${_terminal.viewWidth} columns' : h.address,
+          color: TerminalColors.connected,
+        ),
+      _Status.closed => (text: 'disconnected', color: TerminalColors.disconnected),
+    };
+  }
+
+  /// An app-bar button that is on or off, and looks it.
+  Widget _toggle({
+    required String tooltip,
+    required bool on,
+    required IconData icon,
+    required IconData onIcon,
+    required VoidCallback onPressed,
+  }) =>
+      IconButton(
+        tooltip: tooltip,
+        isSelected: on,
+        icon: Icon(icon),
+        selectedIcon: Icon(onIcon),
+        style: IconButton.styleFrom(
+          foregroundColor: on ? TerminalColors.onAccent : Colors.white,
+          backgroundColor: on ? TerminalColors.accent : null,
+        ),
+        onPressed: onPressed,
+      );
+
   @override
   Widget build(BuildContext context) {
-    final statusText = switch (_status) {
-      _Status.connecting => 'connecting…',
-      _Status.connected => h.address,
-      _Status.closed => 'disconnected',
-    };
-    final statusColor = switch (_status) {
-      _Status.connecting => Colors.amber,
-      _Status.connected => Colors.greenAccent,
-      _Status.closed => Colors.redAccent,
-    };
+    final status = _statusLine;
 
     return PopScope(
       canPop: _status == _Status.closed,
@@ -775,7 +1010,7 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
       child: Scaffold(
         backgroundColor: Colors.black,
         appBar: AppBar(
-          backgroundColor: const Color(0xFF1E1E1E),
+          backgroundColor: TerminalColors.bar,
           foregroundColor: Colors.white,
           titleSpacing: 0,
           title: Column(
@@ -784,11 +1019,11 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
               Text(_title, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 16)),
               Row(
                 children: [
-                  Icon(Icons.circle, size: 8, color: statusColor),
+                  Icon(Icons.circle, size: 8, color: status.color),
                   const SizedBox(width: 6),
                   Flexible(
                     child: Text(
-                      statusText,
+                      status.text,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(fontSize: 12, color: Colors.white70),
                     ),
@@ -804,20 +1039,22 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
                 icon: const Icon(Icons.refresh),
                 onPressed: _connect,
               ),
-            IconButton(
-              tooltip: 'Compose bar',
-              icon: Icon(_composeOpen ? Icons.edit_off : Icons.edit_note),
+            _toggle(
+              tooltip: _composeOpen ? 'Close compose bar' : 'Compose bar',
+              on: _composeOpen,
+              icon: Icons.edit_note,
+              onIcon: Icons.edit_note,
               onPressed: _toggleCompose,
             ),
-            IconButton(
-              tooltip: 'Keyboard',
-              icon: const Icon(Icons.keyboard),
-              onPressed: () {
-                _focus.requestFocus();
-                SystemChannels.textInput.invokeMethod<void>('TextInput.show');
-              },
+            _toggle(
+              tooltip: _keyboardOpen ? 'Hide keyboard' : 'Show keyboard',
+              on: _keyboardOpen,
+              icon: Icons.keyboard_outlined,
+              onIcon: Icons.keyboard_hide,
+              onPressed: _toggleKeyboard,
             ),
             PopupMenuButton<String>(
+              tooltip: 'More',
               onSelected: (v) async {
                 switch (v) {
                   case 'paste':
@@ -828,6 +1065,8 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
                     _setFontSize(_fontSize + 1);
                   case 'smaller':
                     _setFontSize(_fontSize - 1);
+                  case 'width':
+                    await _chooseWidth();
                   case 'screen':
                     _toggleKeepScreenOn();
                   case 'files':
@@ -844,6 +1083,10 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
                 const PopupMenuItem(value: 'copy', child: Text('Copy selection')),
                 const PopupMenuItem(value: 'bigger', child: Text('Larger text')),
                 const PopupMenuItem(value: 'smaller', child: Text('Smaller text')),
+                PopupMenuItem(
+                  value: 'width',
+                  child: Text(_columns == 0 ? 'Terminal width…' : 'Terminal width ($_columns)…'),
+                ),
                 CheckedPopupMenuItem(
                   value: 'screen',
                   checked: _keepScreenOn,
@@ -860,29 +1103,34 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
           child: Column(
             children: [
               Expanded(
-                child: TerminalView(
-                  _terminal,
+                child: TouchTerminal(
+                  key: _touchKey,
+                  terminal: _terminal,
                   controller: _controller,
+                  viewKey: _viewKey,
                   focusNode: _focus,
-                  autofocus: true,
-                  theme: TerminalThemes.defaultTheme,
-                  textStyle: TerminalStyle(fontSize: _fontSize),
-                  padding: const EdgeInsets.all(4),
-                  deleteDetection: true,
-                  // Swipes go to zellij/tmux as mouse-wheel scrolling when they
-                  // ask for it; never turn them into arrow keys, which would
-                  // scroll through an agent's prompt history instead.
-                  simulateScroll: false,
+                  fontSize: _fontSize,
+                  onFontSize: _setFontSize,
+                  columns: _columns,
+                  softKeyboard: _softKeyboard,
+                  onPlainTap: _onPlainTap,
+                  onUnscrollableSwipe: _onUnscrollableSwipe,
                 ),
               ),
-              if (_composeOpen) _composeBar(),
-              ExtraKeysBar(
-                ctrl: _ctrl,
-                alt: _alt,
-                onToggleCtrl: () => setState(() => _ctrl = !_ctrl),
-                onToggleAlt: () => setState(() => _alt = !_alt),
-                onKey: _sendKey,
-                onText: _terminal.textInput,
+              Column(
+                key: _bottomBars,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (_composeOpen) _composeBar(),
+                  ExtraKeysBar(
+                    ctrl: _ctrl,
+                    alt: _alt,
+                    onToggleCtrl: () => setState(() => _ctrl = !_ctrl),
+                    onToggleAlt: () => setState(() => _alt = !_alt),
+                    onKey: _sendKey,
+                    onText: _terminal.textInput,
+                  ),
+                ],
               ),
             ],
           ),
