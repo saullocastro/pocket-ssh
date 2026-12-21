@@ -162,7 +162,6 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
   // Auto-reconnect state.
   bool _loggedInOnce = false; // a login worked on this screen, so retrying makes sense
   bool _userClosed = false; // the user chose Disconnect
-  bool _foreground = true;
   bool _visible = true; // resumed, or inactive but on screen (split screen)
   int _retries = 0;
   Timer? _retryTimer;
@@ -543,11 +542,18 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    _foreground = state == AppLifecycleState.resumed;
-    _visible = _foreground || state == AppLifecycleState.inactive;
-    if (!_foreground) {
+    final wasVisible = _visible;
+    // Inactive: on screen with another app focused (split screen), or
+    // passing between on and off screen.
+    _visible = state == AppLifecycleState.resumed || state == AppLifecycleState.inactive;
+    if (!_visible) {
       _retryTimer?.cancel();
       _stopCountdown();
+      _syncWakelock();
+      return;
+    }
+    if (wasVisible) {
+      // Between focused and not, still on screen: nothing was missed.
       _syncWakelock();
       return;
     }
@@ -557,9 +563,10 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
       _retries = 0;
       _connect();
     } else if (_status == _Status.connected && _allTransfers == 0) {
-      // Not during a file transfer (in any session: they share the link): the ping would queue behind the file's
-      // data and time out on a slow link, killing a healthy transfer. A
-      // dead connection makes the transfer fail by itself.
+      // Not during a file transfer (in any session: they share the link):
+      // the ping would queue behind the file's data and time out on a slow
+      // link, killing a healthy transfer. A dead connection makes the
+      // transfer fail by itself.
       _checkAlive('The connection was lost while the app was in the background.');
     }
     _syncWakelock();
@@ -982,7 +989,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     });
     final color = error ? '31' : '90';
     _write('\r\n\x1b[${color}m$message\x1b[0m\r\n');
-    if (_canAutoReconnect && _foreground && _retries < _retryDelays.length) {
+    if (_canAutoReconnect && _visible && _retries < _retryDelays.length) {
       final delay = _retryDelays[_retries++];
       _write('\x1b[90mReconnecting in $delay s… (press Enter or tap ⟳ to retry now)\x1b[0m\r\n');
       _retryTimer = Timer(Duration(seconds: delay), () {
@@ -1010,10 +1017,14 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     _report();
   }
 
-  void _disconnect() {
+  void _disconnect({bool restore = true}) {
     // Disconnecting a connection that seems stuck: what was sent may not
-    // have arrived.
-    _restoreUnsent('Your last message is back in the compose bar: the server had not confirmed it.');
+    // have arrived. (Not when leaving the terminal: no compose bar to put
+    // it in.)
+    if (restore) {
+      _restoreUnsent('Your last message is back in the compose bar: the server had not confirmed it.');
+    }
+    _unconfirmed.clear();
     _stopLoginTimers();
     _stopHeartbeat();
     _dropQuestion();
@@ -1231,22 +1242,28 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     _terminal.keyInput(key, ctrl: ctrl, alt: alt);
   }
 
-  /// The last message sent from the compose bar, until the server has
-  /// shown it got it: if the connection drops first, the message may have
-  /// gone nowhere, and is put back in the compose bar.
-  String? _unsent;
+  /// Messages sent from the compose bar that the server hasn't shown it
+  /// got yet, oldest first, numbered in the order they were sent, and
+  /// whether Enter went with them. If the connection drops first, they
+  /// may have gone nowhere, and are put back in the compose bar.
+  final _unconfirmed = <({int id, String text, bool enter})>[];
   int _sentCount = 0;
 
-  /// Puts [_unsent] back in the compose bar, ahead of a draft started
+  /// Puts [_unconfirmed] back in the compose bar, ahead of a draft started
   /// meanwhile, saying so with [message].
   void _restoreUnsent(String message) {
-    final unsent = _unsent;
-    _unsent = null;
-    if (unsent == null || !mounted) return;
+    if (_unconfirmed.isEmpty) return;
+    final unsent = _unconfirmed.map((m) => m.text).join('\n\n');
+    final insertedOnly = _unconfirmed.any((m) => !m.enter);
+    _unconfirmed.clear();
+    if (!mounted) return;
     final draft = _compose.text;
     _compose.text = draft.trim().isEmpty ? unsent : '$unsent\n\n$draft';
     setState(() => _composeOpen = true);
-    _snack(message);
+    // Text inserted without Enter that did arrive is still on the
+    // program's input line (zellij keeps it): sending it again would
+    // double it.
+    _snack(insertedOnly ? '$message Text inserted without Enter may also still be on the program\'s input line.' : message);
   }
 
   Future<void> _sendCompose({bool enter = true}) async {
@@ -1265,24 +1282,23 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
       // As a paste, so a multi-line message arrives as one message in
       // programs that support bracketed paste (Claude Code, shells, editors).
       _terminal.paste(text);
-      // With any sent before it that isn't confirmed yet (sent again when
-      // nothing seemed to happen, say).
-      final earlier = _unsent;
-      _unsent = earlier == null ? text : '$earlier\n\n$text';
+      _unconfirmed.add((id: ++_sentCount, text: text, enter: enter));
       _compose.clear();
       if (enter) await Future<void>.delayed(const Duration(milliseconds: 120));
     }
     if (enter) _terminal.textInput('\r');
     final client = _client;
-    if (client == null || _unsent == null) return;
-    final sent = ++_sentCount;
+    if (client == null || _unconfirmed.isEmpty) return;
     // The server answers a ping after all that was sent before it: then
-    // the messages have arrived. Sent once what was just written has gone
-    // out (it takes a few steps to get to the connection).
+    // the messages sent so far have arrived (and only those: one sent
+    // while the ping is on its way waits for its own). The ping goes once
+    // what was just written has gone out (it takes a few steps to get to
+    // the connection).
     await Future<void>.delayed(Duration.zero);
     if (!identical(client, _client)) return;
+    final upTo = _sentCount;
     client.ping().then((_) {
-      if (sent == _sentCount && identical(client, _client)) _unsent = null;
+      if (identical(client, _client)) _unconfirmed.removeWhere((m) => m.id <= upTo);
     }, onError: (Object _) {});
   }
 
@@ -1853,7 +1869,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
       onPopInvokedWithResult: (didPop, _) async {
         if (didPop) return;
         if (await _confirmDisconnect() && mounted) {
-          _disconnect();
+          _disconnect(restore: false);
           Navigator.of(context).pop();
         }
       },

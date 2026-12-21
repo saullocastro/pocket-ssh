@@ -695,8 +695,9 @@ void main() {
   /// stay open: a phone that changed network), 'upfreeze' (what the app
   /// sends no longer gets through; what the server sends still does),
   /// 'stall' (nothing the app sends gets through, and what the server
-  /// sends is held until the mode changes), 'down' (no listener:
-  /// connection refused).
+  /// sends is held until the mode changes), 'downhold' (what the app sends
+  /// gets through; what the server sends is held until the mode changes),
+  /// 'down' (no listener: connection refused).
   Future<({int port, void Function() drop, Future<void> Function(String) mode})> proxy(WidgetTester tester) async {
     final r = (await tester.runAsync(() async {
       ServerSocket? server = await ServerSocket.bind('127.0.0.1', 0);
@@ -726,7 +727,7 @@ void main() {
                   onDone: () => up.destroy(), onError: (_) => up.destroy());
               up.listen((d) {
                 if (m == 'freeze') return;
-                if (m == 'stall') {
+                if (m == 'stall' || m == 'downhold') {
                   held.add((c, d));
                 } else {
                   c.add(d);
@@ -747,7 +748,7 @@ void main() {
         },
         mode: (String v) async {
           m = v;
-          if (v != 'stall') {
+          if (v != 'stall' && v != 'downhold') {
             for (final (c, d) in held) {
               try {
                 c.add(d);
@@ -972,6 +973,95 @@ void main() {
     await closeHome(tester, sessions);
   }, skip: python == null);
 
+  /// Opens the compose bar; its field.
+  Future<Finder> composeOpen(WidgetTester tester) async {
+    await tester.tap(find.byTooltip('Compose bar').hitTestable());
+    await tester.pumpAndSettle();
+    return find.widgetWithText(TextField, 'Write a message…');
+  }
+
+  /// Sends [text] from the compose bar ([enter]: with Enter, else as a
+  /// long press does, without) and lets it go out.
+  Future<void> send(WidgetTester tester, Finder field, String text, {bool enter = true}) async {
+    await tester.enterText(field, text);
+    if (enter) {
+      await tester.tap(find.byIcon(Icons.send));
+    } else {
+      await tester.longPress(find.byIcon(Icons.send));
+    }
+    await tester.pump(const Duration(milliseconds: 200));
+    await settle(tester, rounds: 3);
+  }
+
+  /// Waits for the heartbeat to take the frozen connection for dead.
+  Future<void> dies(WidgetTester tester, OpenSession s) async {
+    await overTime(tester, () => s.status != SessionStatus.connected, seconds: 50);
+    expect(s.status, isNot(SessionStatus.connected));
+    await tester.pump();
+  }
+
+  testWidgets('a confirmation for an earlier message does not cover one sent after it', (tester) async {
+    final p = await proxy(tester);
+    final sessions = await home(tester);
+    final s = await throughProxy(tester, sessions, p.port);
+    final field = await composeOpen(tester);
+    // A slow link: the server gets the first message, but its answer is
+    // held up while the second goes out.
+    await tester.runAsync(() => p.mode('downhold'));
+    await settle(tester);
+    await send(tester, field, 'message A');
+    await tester.enterText(field, 'message B');
+    await tester.tap(find.byIcon(Icons.send));
+    // The answer for A comes in while B is on its way (before its Enter),
+    // and then the link dies.
+    await tester.pump(const Duration(milliseconds: 10));
+    await tester.runAsync(() => p.mode('ok'));
+    await settle(tester, rounds: 2);
+    await tester.runAsync(() => p.mode('freeze'));
+    await tester.pump(const Duration(milliseconds: 200));
+    await dies(tester, s);
+    expect(tester.widget<TextField>(field).controller!.text, 'message B', reason: 'B was not confirmed; A was');
+    await tester.runAsync(() => p.mode('ok'));
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('a message the server confirmed is not put back with a later one', (tester) async {
+    final p = await proxy(tester);
+    final sessions = await home(tester);
+    final s = await throughProxy(tester, sessions, p.port);
+    final field = await composeOpen(tester);
+    // The first message gets there, its answer held up; the second never
+    // does. Then the answer for the first comes in, and the link dies.
+    await tester.runAsync(() => p.mode('downhold'));
+    await settle(tester);
+    await send(tester, field, 'message A');
+    await tester.runAsync(() => p.mode('stall'));
+    await send(tester, field, 'message B');
+    await tester.runAsync(() => p.mode('ok'));
+    await settle(tester, rounds: 3);
+    await tester.runAsync(() => p.mode('freeze'));
+    await dies(tester, s);
+    expect(tester.widget<TextField>(field).controller!.text, 'message B', reason: 'A arrived: sending it again would repeat it');
+    await tester.runAsync(() => p.mode('ok'));
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('text inserted without Enter is put back with a word about the input line', (tester) async {
+    final p = await proxy(tester);
+    final sessions = await home(tester);
+    final s = await throughProxy(tester, sessions, p.port);
+    final field = await composeOpen(tester);
+    await tester.runAsync(() => p.mode('freeze'));
+    await settle(tester);
+    await send(tester, field, 'half a command', enter: false);
+    expect(tester.widget<TextField>(field).controller!.text, isEmpty, reason: 'inserted');
+    await dies(tester, s);
+    expect(tester.widget<TextField>(field).controller!.text, 'half a command');
+    expect(find.textContaining("may also still be on the program's input line"), findsOneWidget);
+    await tester.runAsync(() => p.mode('ok'));
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
   testWidgets('Disconnect puts back a message the server had not confirmed', (tester) async {
     final p = await proxy(tester);
     final sessions = await home(tester);
@@ -1018,8 +1108,10 @@ void main() {
     await tester.runAsync(() => p.mode('freeze'));
     await overTime(tester, () => s.status != SessionStatus.connected, seconds: 50);
     expect(s.status, isNot(SessionStatus.connected), reason: 'noticed while on screen');
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await tester.runAsync(() => p.mode('ok'));
+    await overTime(tester, () => s.status == SessionStatus.connected, seconds: 20);
+    expect(s.status, SessionStatus.connected, reason: 'and reconnected without a touch');
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await closeHome(tester, sessions);
   }, skip: python == null);
 

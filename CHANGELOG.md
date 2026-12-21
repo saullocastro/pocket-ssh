@@ -2,6 +2,13 @@
 
 Newest first. Each `## X.Y.Z (date)` section becomes the notes of the GitHub Release for `vX.Y.Z`.
 
+## 1.6.2 (2026-12-21)
+
+- **Messages put back after a drop are exactly the ones the server hadn't confirmed.** Each message from the compose bar is now confirmed on its own. Before, a confirmation for one message could arrive just as you sent the next and count for both, so the next one wasn't put back if the connection then died; or a message that had arrived came back with a later one, and sending them again repeated it.
+- **In split screen, a dead connection is reconnected by itself** while the app is on screen with another app focused. Before, it waited until you touched the app.
+- Text inserted without Enter (a long press on Send) that is put back after a drop comes with a note: if it did arrive, it may still be on the program's input line, so sending it again would double it.
+- Leaving a terminal no longer says your message is back in the compose bar you are leaving.
+
 ## 1.6.1 (2026-12-21)
 
 - **A connection that died is noticed while you look at it.** When the phone changes network while connected, the old connection can die without anything saying so; the terminal then sat *connected* but frozen for minutes. Now, while the app is on screen, a connection the server has sent nothing over for 10 s is asked for a reply. If nothing at all arrives for 15 s more, the app says so (*The server stopped answering.*) and reconnects: within about half a minute. A connection that is only slow, such as one busy carrying a build's output over a weak signal, keeps delivering something and is left alone. No verdict is taken while that session is transferring a file, or while the app is off screen (in split screen it is on screen), where the replies just keep the connection from being forgotten. Without zellij or tmux on the server, a program running when a connection is closed this way ends, as with any dropped connection; zellij or tmux keep it running.
