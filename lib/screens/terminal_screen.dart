@@ -350,17 +350,29 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
   /// last question is answered, the server gets the whole time again.
   void Function()? _rewatchLogin;
 
-  void _watchLogin(int gen, SSHClient client) {
+  void _watchLogin(int gen, SSHClient client, [Duration timeout = _loginTimeout]) {
     _rewatchLogin = () {
-      if (gen == _generation && _status == _Status.connecting) _watchLogin(gen, client);
+      if (gen == _generation && _status == _Status.connecting) _watchLogin(gen, client, timeout);
     };
     _loginWatchdog?.cancel();
-    _loginWatchdog = Timer(_loginTimeout, () {
+    _loginWatchdog = Timer(timeout, () {
       if (gen != _generation || _status != _Status.connecting) return;
       // A question is waiting for you: the time is yours.
-      if (_questionsOpen > 0) return _watchLogin(gen, client);
-      _onClosed(gen, 'The server did not finish the login in ${_loginTimeout.inSeconds} s.', error: true);
+      if (_questionsOpen > 0) return _watchLogin(gen, client, timeout);
+      _onClosed(gen, 'The server did not finish the login in ${timeout.inSeconds} s.', error: true);
       client.close();
+    });
+  }
+
+  /// Logged in, the server may still take a while to open the session
+  /// (login scripts, a slow systemd-logind): more time for that.
+  static const _sessionTimeout = Duration(seconds: 60);
+
+  void _startSlowTimer(int gen) {
+    _slowTimer?.cancel();
+    _slowAttempt = false;
+    _slowTimer = Timer(_slowAfter, () {
+      if (gen == _generation && mounted) setState(() => _slowAttempt = true);
     });
   }
 
@@ -628,9 +640,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     _client?.close();
     _client = null;
     _stopLoginTimers();
-    _slowTimer = Timer(_slowAfter, () {
-      if (gen == _generation && mounted) setState(() => _slowAttempt = true);
-    });
+    _startSlowTimer(gen);
     // A question still waiting from the attempt before is not asked.
     _dropQuestion();
     _retryTimer?.cancel();
@@ -683,6 +693,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
 
       await client.authenticated;
       _loggedInOnce = true;
+      if (gen == _generation) _watchLogin(gen, client, _sessionTimeout);
       final session = await client.shell(
         pty: SSHPtyConfig(
           type: 'xterm-256color',
@@ -743,7 +754,10 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
       // server ended it on purpose (too many failed logins: retrying
       // would only fail again, and look like an attack) or gave up while a
       // question was waiting for you.
-      final abort = e is SSHAuthAbortError && e.reason is! SSHDisconnectError;
+      // Only a connection that broke (closed, or a socket error) is the
+      // network's doing; not a host key you turned down (dartssh2 reports
+      // that as a closed connection too), nor a failed key exchange.
+      final abort = e is SSHAuthAbortError && (e.reason == null || e.reason is SSHSocketError);
       if (e is _Cancelled ||
           (e is SSHAuthError && !abort) ||
           (abort && _questionsOpen > 0) ||
@@ -820,6 +834,9 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     if (e is _Cancelled) return 'Cancelled.';
     if (e is SSHAuthFailError) {
       return 'Authentication failed. Check the username, password or key.';
+    }
+    if (e is SSHAuthAbortError && e.reason is SSHHostkeyError) {
+      return 'Host key not accepted. Connection closed.';
     }
     if (e is SSHAuthAbortError) {
       final reason = e.reason;
@@ -1181,7 +1198,10 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
 
   void _questionClosed() {
     if (--_questionsOpen > 0 || !mounted) return;
+    // The time spent answering is not the server's: its timeout, and the
+    // wait before ⟳ gives the attempt up, start afresh.
     _rewatchLogin?.call();
+    if (_status == _Status.connecting) _startSlowTimer(_generation);
     setState(() {});
   }
 

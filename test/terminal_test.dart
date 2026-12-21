@@ -888,6 +888,53 @@ void main() {
     await closeHome(tester, sessions);
   }, skip: python == null);
 
+  testWidgets('a changed host key turned down on reconnecting is not asked again by itself', (tester) async {
+    final other = await extraServer(tester, []); // its own host key
+    final p = await proxy(tester);
+    final sessions = await home(tester);
+    final s = await throughProxy(tester, sessions, p.port);
+    // The record for the other server holds another key: CHANGED, as when
+    // something in the network pretends to be the server.
+    final line = storage['known_hosts_v1']!.trim().split('\n').first;
+    final key = line.substring(line.indexOf(' ') + 1);
+    storage['known_hosts_v1'] = '${storage['known_hosts_v1']}${SSHKnownHosts.hostName('127.0.0.1', port: other)} $key\n';
+    s.updateHost(Host(id: 'h-px', hostname: '127.0.0.1', port: other, username: 'shell', password: 'pw'));
+    await tester.pump();
+    p.drop(); // reconnecting, to the server that answers with another key
+    await until(tester, () => find.text('Host key has CHANGED').evaluate().isNotEmpty);
+    expect(find.text('Host key has CHANGED'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pump();
+    await until(tester, () => s.status != SessionStatus.connecting);
+    expect(s.status, SessionStatus.closed, reason: 'no retries after a host key turned down');
+    expect(screenText(s), contains('Host key not accepted'));
+    await overTime(tester, () => find.text('Host key has CHANGED').evaluate().isNotEmpty, seconds: 10);
+    expect(find.text('Host key has CHANGED'), findsNothing, reason: 'not asked again by itself');
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('after a question that took a while, the attempt is not given up at once', (tester) async {
+    final p = await proxy(tester);
+    final sessions = await home(tester);
+    final s = await throughProxy(tester, sessions, p.port);
+    s.updateHost(Host(id: 'h-px', hostname: '127.0.0.1', port: p.port, username: 'shell')); // asks every time
+    await tester.pump();
+    p.drop();
+    await until(tester, () => find.text('Password').evaluate().isNotEmpty);
+    for (var i = 0; i < 15; i++) {
+      await tester.pump(const Duration(seconds: 1));
+    }
+    await tester.enterText(dialogField(), 'pw');
+    await tester.tap(find.text('OK'));
+    await tester.pump();
+    await tester.pump();
+    expect(s.status, SessionStatus.connecting);
+    expect(find.byTooltip('Reconnect'), findsNothing, reason: 'the time spent answering was not the attempt being slow');
+    await until(tester, () => s.status == SessionStatus.connected);
+    expect(s.status, SessionStatus.connected);
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
   testWidgets('Files asked for while reconnecting open after the retry that logs in', (tester) async {
     final p = await proxy(tester);
     final sessions = await home(tester);

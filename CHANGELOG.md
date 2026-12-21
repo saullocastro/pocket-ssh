@@ -13,7 +13,7 @@ Newest first. Each `## X.Y.Z (date)` section becomes the notes of the GitHub Rel
   - Back from the host list with sessions open asks before closing them. To keep them open, switch apps with Home instead.
 - **Reconnecting on a flaky network:**
   - A reconnect attempt cut off in the middle of the login (switching between Wi-Fi and mobile data, a server still booting) no longer ends the automatic reconnects: they go on. A server that closes the connection on purpose after too many failed logins is not retried (that would only fail again), and its reason is shown.
-  - A login the server never finishes is given up after 30 s and retried, instead of staying *connecting…* for many minutes. Time spent answering a question (a password, a host key) doesn't count: the server gets the whole 30 s again once you've answered.
+  - A login the server never finishes is given up after 30 s (and a session it never opens after the login, 60 s more) and retried, instead of staying *connecting…* for many minutes. Time spent answering a question (a password, a host key) doesn't count: the server gets the whole 30 s again once you've answered. A host key you turn down is never retried by itself.
   - While an attempt has been connecting for more than 10 s, Enter, ⟳ or tapping the session starts a new one. Enter, ⟳, tapping the session and *Files* from the list all start a new series of automatic retries.
 - In zellij, the first swipe after zellij was left and re-entered in the middle of a swipe no longer scrolls the wrong way.
 
