@@ -101,14 +101,18 @@ class _HostListScreenState extends State<HostListScreen> {
       sessions.open(host, openFiles: files);
       return;
     }
-    open.show();
-    final screen = open.key.currentState as TerminalScreenState?;
-    // Tapping the host of a session that is disconnected connects it again.
     if (files) {
-      screen?.openFiles();
+      open.show();
+      (open.key.currentState as TerminalScreenState?)?.openFiles();
     } else {
-      screen?.reconnect();
+      _showSession(open);
     }
+  }
+
+  /// Goes to [session]; if it is disconnected, connects it again.
+  void _showSession(OpenSession session) {
+    session.show();
+    (session.key.currentState as TerminalScreenState?)?.reconnect();
   }
 
   Future<void> _close(OpenSession session) async {
@@ -137,7 +141,7 @@ class _HostListScreenState extends State<HostListScreen> {
       for (final s in sessions.all)
         SessionTile(
           session: s,
-          onTap: s.show,
+          onTap: () => _showSession(s),
           trailing: IconButton(
             tooltip: 'Close session',
             icon: const Icon(Icons.close),
@@ -237,6 +241,9 @@ class _HostListScreenState extends State<HostListScreen> {
       floatingActionButton: _hosts.isEmpty && open.isEmpty
           ? null
           : FloatingActionButton.extended(
+              // The list stays laid out under the open sessions: its button
+              // must not fly over a terminal when a page there closes.
+              heroTag: null,
               onPressed: () => _addOrEdit(),
               icon: const Icon(Icons.add),
               label: const Text('Add host'),

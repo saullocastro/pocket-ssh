@@ -304,18 +304,34 @@ void main() {
   }, skip: python == null);
 
   testWidgets('a session in the background is not resized when the keyboard opens over another', (tester) async {
+    // A phone with a system bar at the bottom (a 3-button bar, or an
+    // iPhone's home indicator), which the keyboard covers when it opens.
+    const bar = FakeViewPadding(bottom: 144);
+    tester.view.viewPadding = bar;
+    tester.view.padding = bar;
+    addTearDown(tester.view.resetViewPadding);
+    addTearDown(tester.view.resetPadding);
     final sessions = await home(tester);
     await openSession(tester, sessions, 'shell');
     await openSession(tester, sessions, 'wide');
     final shell = sizes['shell']!.length;
     final wide = sizes['wide']!.last;
 
+    // As the system reports it: the bar's padding goes under the keyboard.
     tester.view.viewInsets = const FakeViewPadding(bottom: 900);
+    tester.view.padding = FakeViewPadding.zero;
     addTearDown(tester.view.resetViewInsets);
     await tester.pumpAndSettle();
     await settle(tester);
     expect(sizes['wide']!.last.$2, lessThan(wide.$2), reason: 'the session on screen makes room for the keyboard');
     expect(sizes['shell']!.length, shell, reason: 'the one in the background keeps its size');
+
+    tester.view.resetViewInsets();
+    tester.view.padding = bar;
+    await tester.pumpAndSettle();
+    await settle(tester);
+    expect(sizes['wide']!.last, wide, reason: 'back to its size when the keyboard closes');
+    expect(sizes['shell']!.length, shell, reason: 'and the one in the background was never resized');
     await closeHome(tester, sessions);
   }, skip: python == null);
 
@@ -414,6 +430,24 @@ void main() {
     await closeHome(tester, sessions);
   }, skip: python == null);
 
+  /// A second server, which gives up on a login after 2 s, as OpenSSH does
+  /// after its LoginGraceTime (2 minutes by default). Its host key is new,
+  /// so a session to it waits on the New server question. Its port.
+  Future<int> strictServer(WidgetTester tester) async {
+    final strict = (await tester.runAsync(() async {
+      final p = await Process.start(python!, [
+        'test/fixtures/sftp_server.py', dir.path, '--screens', dir.path, '--login-timeout', '2', //
+      ]);
+      final port = Completer<int>();
+      p.stdout.transform(utf8.decoder).transform(const LineSplitter()).listen((l) {
+        if (l.startsWith('PORT ') && !port.isCompleted) port.complete(int.parse(l.split(' ')[1]));
+      });
+      return (p, await port.future.timeout(const Duration(seconds: 20)));
+    }))!;
+    addTearDown(() => strict.$1.kill());
+    return strict.$2;
+  }
+
   Future<void> until(WidgetTester tester, bool Function() done) async {
     for (var i = 0; i < 150 && !done(); i++) {
       await settle(tester, rounds: 1);
@@ -446,22 +480,10 @@ void main() {
   }, skip: python == null);
 
   testWidgets('a question that waited longer than its connection is not asked', (tester) async {
-    // A second server, which gives up on a login after 2 s, as OpenSSH does
-    // after its LoginGraceTime (2 minutes by default). Its host key is new.
-    final strict = (await tester.runAsync(() async {
-      final p = await Process.start(python!, [
-        'test/fixtures/sftp_server.py', dir.path, '--screens', dir.path, '--login-timeout', '2', //
-      ]);
-      final port = Completer<int>();
-      p.stdout.transform(utf8.decoder).transform(const LineSplitter()).listen((l) {
-        if (l.startsWith('PORT ') && !port.isCompleted) port.complete(int.parse(l.split(' ')[1]));
-      });
-      return (p, await port.future.timeout(const Duration(seconds: 20)));
-    }))!;
-    addTearDown(() => strict.$1.kill());
+    final strict = await strictServer(tester);
     final sessions = await home(tester);
     final a = await openSession(tester, sessions, 'shell');
-    final b = sessions.open(Host(id: 'h-strict', hostname: '127.0.0.1', port: strict.$2, username: 'wide', password: 'pw'));
+    final b = sessions.open(Host(id: 'h-strict', hostname: '127.0.0.1', port: strict, username: 'wide', password: 'pw'));
     a.show();
     await until(tester, () => b.attention);
     expect(b.attention, isTrue, reason: 'its host key question waits');
@@ -471,7 +493,7 @@ void main() {
     b.show();
     await tester.pumpAndSettle();
     expect(find.text('New server'), findsNothing, reason: 'not asked for a connection that is gone');
-    expect(storage['known_hosts_v1'], isNot(contains(SSHKnownHosts.hostName('127.0.0.1', port: strict.$2))));
+    expect(storage['known_hosts_v1'], isNot(contains(SSHKnownHosts.hostName('127.0.0.1', port: strict))));
     await closeHome(tester, sessions);
   }, skip: python == null);
 
@@ -515,7 +537,7 @@ void main() {
     await closeHome(tester, sessions);
   }, skip: python == null);
 
-  testWidgets('tapping the host of a disconnected session connects it again', (tester) async {
+  testWidgets('tapping a disconnected session, or its host, connects it again', (tester) async {
     await Store.saveHosts([hostFor('shell')]);
     final sessions = await home(tester);
     final a = await openSession(tester, sessions, 'shell');
@@ -528,6 +550,63 @@ void main() {
     await until(tester, () => a.status == SessionStatus.connected);
     expect(sessions.current, a);
     expect(a.status, SessionStatus.connected);
+
+    // And so does tapping the session itself, under Open sessions.
+    stateOf(a).disconnect();
+    await tester.pump();
+    sessions.showList();
+    await tester.pumpAndSettle();
+    await tester.tap(find.descendant(of: find.byType(SessionTile), matching: find.text(a.title)).hitTestable());
+    await until(tester, () => a.status == SessionStatus.connected);
+    expect(a.status, SessionStatus.connected);
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('Files opened from the list give the focus back to the terminal when closed', (tester) async {
+    await Store.saveHosts([hostFor('shell')]);
+    final sessions = await home(tester);
+    await tester.tap(find.text('shell@127.0.0.1').hitTestable());
+    await until(tester, () => !sessions.isEmpty && sessions.all.single.status == SessionStatus.connected);
+    final a = sessions.all.single;
+    await settle(tester);
+    await tester.tap(find.byTooltip('Hosts and sessions').hitTestable());
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('More').hitTestable()); // the host's menu
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Files (SFTP)'));
+    await tester.pump();
+    await until(tester, () => find.text('Upload').evaluate().isNotEmpty);
+    expect(find.byType(SftpScreen), findsOneWidget);
+
+    // Closing Files: the list's Add host button must not fly over the
+    // terminal on the way (it stays laid out under the sessions).
+    await tester.pump(const Duration(seconds: 1)); // Files' own button is in
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text('Add host'), findsNothing, reason: 'no button flying over the terminal');
+    await tester.pumpAndSettle();
+    await settle(tester, rounds: 3);
+    expect(sessions.current, a);
+    input.clear();
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyW);
+    await settle(tester);
+    expect(sent('shell'), 'w', reason: 'a hardware keyboard types into the terminal again');
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('a waiting mark from the bell stays when a question is dropped', (tester) async {
+    final strict = await strictServer(tester);
+    final sessions = await home(tester);
+    final a = await openSession(tester, sessions, 'shell');
+    final b = sessions.open(Host(id: 'h-strict', hostname: '127.0.0.1', port: strict, username: 'wide', password: 'pw'));
+    a.show();
+    await tester.pump();
+    terminalOf(b).write('\x07'); // the program rang the bell
+    expect(b.attention, isTrue);
+    await until(tester, () => b.status == SessionStatus.closed); // its question was dropped
+    expect(b.status, SessionStatus.closed);
+    expect(b.attention, isTrue, reason: 'the bell still says the program wants you');
     await closeHome(tester, sessions);
   }, skip: python == null);
 

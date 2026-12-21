@@ -84,7 +84,7 @@ class _HomeScreenState extends State<HomeScreen> {
               // resized (and redrawn over the network) for nothing.
               MediaQuery(
                 key: ValueKey(s.id),
-                data: identical(s, current) ? media : media.removeViewInsets(removeBottom: true),
+                data: identical(s, current) ? media : _withoutKeyboard(media),
                 child: TerminalScreen(
                   key: s.key,
                   host: s.host,
@@ -98,4 +98,12 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
     );
   }
+
+  /// The screen as it is with the keyboard closed. While the keyboard is up
+  /// the system's bottom padding (the home indicator, a 3-button bar) is
+  /// taken out of [MediaQueryData.padding] too, so that has to come back.
+  static MediaQueryData _withoutKeyboard(MediaQueryData media) => media.copyWith(
+        viewInsets: EdgeInsets.zero,
+        padding: media.padding.copyWith(bottom: media.viewPadding.bottom),
+      );
 }

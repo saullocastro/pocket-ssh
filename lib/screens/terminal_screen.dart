@@ -159,7 +159,10 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     // screen, the lists of sessions also mark it.
     _terminal.onBell = () {
       HapticFeedback.vibrate();
-      if (!widget.active) widget.session?.report(attention: true);
+      if (!widget.active) {
+        _questionMarked = false; // the mark is the bell's too now
+        widget.session?.report(attention: true);
+      }
     };
     WidgetsBinding.instance.addObserver(this);
     _focus.addListener(_onTerminalFocus);
@@ -247,8 +250,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
       if (_title == old.host.title) _title = widget.host.title;
       _keepScreenOn = widget.host.keepScreenOn;
       // A password typed for the old server or user is not for the new.
-      final o = old.host, n = widget.host;
-      if (o.hostname != n.hostname || o.port != n.port || o.username != n.username) _typedPassword = null;
+      if (!_sameLogin(old.host, widget.host)) _typedPassword = null;
       _syncWakelock();
       _report();
     }
@@ -265,13 +267,13 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
         if (!mounted || !widget.active) return;
         // Files asked for from the list while this session was logging
         // in, in the background.
+        // Shown again: the focus for a hardware keyboard (never the
+        // on-screen one), unless the compose bar is being written in.
+        if (_onTop && !_composeFocus.hasFocus) _focusTerminal();
         if (_filesAfterLogin && _status == _Status.connected && _onTop) {
           _filesAfterLogin = false;
           _openFiles();
         }
-        // Shown again: the focus for a hardware keyboard (never the
-        // on-screen one), unless the compose bar is being written in.
-        if (_onTop && !_composeFocus.hasFocus) _focusTerminal();
       });
     } else {
       // Sent to the background: it loses the focus, and with it the
@@ -299,14 +301,23 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     if (shown == null) return;
     _shown = null;
     shown.complete();
-    if (mounted) widget.session?.report(attention: false);
+    // Not a mark the bell made: the program may still be waiting for you.
+    if (mounted && _questionMarked) widget.session?.report(attention: false);
+    _questionMarked = false;
   }
 
   /// Connects again now, if not connected or connecting: as tapping the
-  /// host in the list asks.
+  /// session or its host in a list asks. Asked for, so with the whole
+  /// series of automatic retries ahead again.
   void reconnect() {
-    if (_status == _Status.closed) _connect();
+    if (_status != _Status.closed) return;
+    _retries = 0;
+    _connect();
   }
+
+  /// Whether the waiting mark on this session was made by a question (and
+  /// goes when the question does) rather than by the bell.
+  bool _questionMarked = false;
 
   /// Tells the lists of sessions how this one is doing.
   void _report() {
@@ -325,6 +336,13 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
   /// Opens the file browser, at once if connected, or else after the next
   /// login.
   void openFiles() {
+    if (!widget.active) {
+      // Being shown: opened once it is (see [didUpdateWidget]), after the
+      // terminal has the focus to come back to.
+      _filesAfterLogin = true;
+      if (_status == _Status.closed) _connect();
+      return;
+    }
     if (_status == _Status.connected) {
       _openFiles();
     } else {
@@ -433,9 +451,8 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
 
   /// Turns the platform's keep-screen-on flag on or off to match the
   /// current state. Called whenever the status, the app's foreground state
-  /// or the option changes. [force] sets it even if it seems unchanged
-  /// (after a file transfer has held the screen on by itself).
-  void _syncWakelock({bool force = false}) {
+  /// or the option changes.
+  void _syncWakelock() {
     // A file transfer keeps the screen on by itself, whatever the option,
     // so the phone locking doesn't stop it.
     final want = mounted &&
@@ -451,12 +468,12 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     } else {
       _wakelockVotes.remove(this);
     }
-    _applyWakelock(force: force);
+    _applyWakelock();
   }
 
-  static void _applyWakelock({bool force = false}) {
+  static void _applyWakelock() {
     final on = _wakelockVotes.isNotEmpty;
-    if (on == _wakelockPlatform && !force) return;
+    if (on == _wakelockPlatform) return;
     _wakelockPlatform = on;
     WakelockPlus.toggle(enable: on).catchError((Object _) {});
   }
@@ -465,6 +482,9 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
   int _transfers = 0; // file transfers running in the Files screen
 
   void _openFiles() {
+    // The focus Flutter gives back when Files is closed: the terminal's,
+    // unless the compose bar is being written in.
+    if (widget.active && !_composeFocus.hasFocus) _focusTerminal();
     Navigator.of(context).push(MaterialPageRoute<void>(
       builder: (_) => SftpScreen(
         hostId: h.id,
@@ -757,9 +777,14 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
       return _knownPassword;
     }
     final p = await _askText(title: 'Password', message: _attempt.address);
-    if (p != null) _typedPassword = p;
+    if (p != null && _sameLogin(_attempt, h)) _typedPassword = p;
     return p;
   }
+
+  /// Whether [a] and [b] log in to the same server as the same user: a
+  /// password typed for one is for the other. (Not after the host was
+  /// edited to another server while the question waited.)
+  static bool _sameLogin(Host a, Host b) => a.hostname == b.hostname && a.port == b.port && a.username == b.username;
 
   /// Keyboard-interactive login (used by many servers for passwords and
   /// for one-time codes).
@@ -782,7 +807,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
         obscure: !prompt.echo,
       );
       if (answer == null) return null;
-      if (isPassword) _typedPassword = answer;
+      if (isPassword && _sameLogin(_attempt, h)) _typedPassword = answer;
       answers.add(answer);
     }
     return answers;
@@ -1105,6 +1130,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     final session = widget.session;
     if (!mounted) return false;
     if (session == null || widget.active) return true;
+    if (!session.attention) _questionMarked = true;
     session.report(attention: true);
     await (_shown ??= Completer<void>()).future;
     return mounted && gen == _generation && _status == _Status.connecting;
@@ -1123,7 +1149,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Close this session?'),
-        content: Text('The connection to ${h.hostname} will be closed.'),
+        content: Text('The connection to ${_attempt.hostname} will be closed.'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
           FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Close')),
@@ -1155,6 +1181,8 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
                     if (!identical(s, session)) _leave();
                     s.show();
                     Navigator.pop(ctx);
+                    // A session that is disconnected connects again.
+                    (s.key.currentState as TerminalScreenState?)?.reconnect();
                   },
                 ),
               const Divider(),
@@ -1179,7 +1207,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Disconnect?'),
-        content: Text('The session on ${h.hostname} will be closed.'),
+        content: Text('The session on ${_attempt.hostname} will be closed.'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Stay')),
           FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Disconnect')),
@@ -1228,7 +1256,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     return switch (_status) {
       _Status.connecting => (text: 'connecting…', color: TerminalColors.connecting),
       _Status.connected => (
-          text: _columns > 0 ? '${h.address} · ${_terminal.viewWidth} columns' : h.address,
+          text: _columns > 0 ? '${_attempt.address} · ${_terminal.viewWidth} columns' : _attempt.address,
           color: TerminalColors.connected,
         ),
       _Status.closed => (text: 'disconnected', color: TerminalColors.disconnected),
