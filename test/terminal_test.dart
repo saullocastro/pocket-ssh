@@ -694,12 +694,15 @@ void main() {
   /// 'freeze' (as 'hole', and open connections stop carrying anything but
   /// stay open: a phone that changed network), 'upfreeze' (what the app
   /// sends no longer gets through; what the server sends still does),
-  /// 'down' (no listener: connection refused).
+  /// 'stall' (nothing the app sends gets through, and what the server
+  /// sends is held until the mode changes), 'down' (no listener:
+  /// connection refused).
   Future<({int port, void Function() drop, Future<void> Function(String) mode})> proxy(WidgetTester tester) async {
     final r = (await tester.runAsync(() async {
       ServerSocket? server = await ServerSocket.bind('127.0.0.1', 0);
       final port0 = server.port;
       final open = <Socket>[];
+      final held = <(Socket, List<int>)>[]; // 'stall'
       var m = 'ok';
       void serve(ServerSocket srv) => srv.listen((c) async {
             if (m == 'reset') {
@@ -719,9 +722,16 @@ void main() {
               up.done.ignore();
               open..add(c)..add(up);
               // 'freeze': nothing gets through any more, and nothing closes.
-              c.listen((d) => m == 'freeze' || m == 'upfreeze' ? null : up.add(d),
+              c.listen((d) => m == 'freeze' || m == 'upfreeze' || m == 'stall' ? null : up.add(d),
                   onDone: () => up.destroy(), onError: (_) => up.destroy());
-              up.listen((d) => m == 'freeze' ? null : c.add(d), onDone: () => c.destroy(), onError: (_) => c.destroy());
+              up.listen((d) {
+                if (m == 'freeze') return;
+                if (m == 'stall') {
+                  held.add((c, d));
+                } else {
+                  c.add(d);
+                }
+              }, onDone: () => c.destroy(), onError: (_) => c.destroy());
             } catch (_) {
               c.destroy();
             }
@@ -737,6 +747,14 @@ void main() {
         },
         mode: (String v) async {
           m = v;
+          if (v != 'stall') {
+            for (final (c, d) in held) {
+              try {
+                c.add(d);
+              } catch (_) {}
+            }
+            held.clear();
+          }
           if (v == 'down') {
             await server?.close();
             server = null;
@@ -850,25 +868,67 @@ void main() {
     await closeHome(tester, sessions);
   }, skip: python == null);
 
-  testWidgets('the automatic retries start over once a connection has stayed up', (tester) async {
+  testWidgets('connections the network keeps dropping soon after the login keep being retried', (tester) async {
     final p = await proxy(tester);
     final sessions = await home(tester);
     final s = await throughProxy(tester, sessions, p.port);
     String lastDelay() => RegExp(r'Reconnecting in (\d+) s').allMatches(screenText(s)).last.group(1)!;
+    // Walking between Wi-Fi and mobile data: each connection lasts a few
+    // seconds. More drops than there are retries, and each login starts
+    // them over, as the network is back.
+    for (var i = 0; i < 8; i++) {
+      p.drop();
+      await overTime(tester, () => s.status != SessionStatus.connected, seconds: 5);
+      await settle(tester);
+      expect(lastDelay(), '2', reason: 'drop ${i + 1} retried as soon as the first');
+      await overTime(tester, () => s.status == SessionStatus.connected, seconds: 10);
+      expect(s.status, SessionStatus.connected, reason: 'drop ${i + 1}');
+    }
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('a password being typed does not go on into the compose bar when its connection dies', (tester) async {
+    final slow = await extraServer(tester, ['--login-timeout', '2'], trust: true);
+    final p = await proxy(tester);
+    final sessions = await home(tester);
+    final s = await throughProxy(tester, sessions, p.port);
+    await tester.tap(find.byTooltip('Compose bar').hitTestable());
+    await tester.pumpAndSettle();
+    final compose = find.widgetWithText(TextField, 'Write a message…');
+    FocusNode composeNode() => tester.widget<TextField>(compose).focusNode!;
+    expect(composeNode().hasFocus, isTrue, reason: 'writing in the compose bar');
+    // Reconnecting to a server that asks for the password, and gives up on
+    // the login while it is being typed.
+    s.updateHost(Host(id: 'h-px', hostname: '127.0.0.1', port: slow, username: 'shell'));
+    await tester.pump();
     p.drop();
-    await overTime(tester, () => s.status != SessionStatus.connected, seconds: 5);
-    await settle(tester);
-    expect(lastDelay(), '2');
-    await overTime(tester, () => s.status == SessionStatus.connected, seconds: 10);
+    await until(tester, () => find.text('Password').evaluate().isNotEmpty);
+    expect(find.text('Password'), findsOneWidget);
+    await tester.pumpAndSettle();
+    await tester.enterText(dialogField(), 'hunt');
+    await until(tester, () => s.status == SessionStatus.closed);
+    await tester.pumpAndSettle();
+    expect(find.text('Password'), findsNothing);
+    expect(composeNode().hasFocus, isFalse, reason: 'the rest of the password would land in the compose bar');
+    expect(terminalFocused(), isFalse, reason: 'or in the terminal');
+    expect(tester.testTextInput.isVisible, isFalse, reason: 'the keyboard is closed');
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('a check left unanswered is no verdict when other data came meanwhile', (tester) async {
+    final p = await proxy(tester);
+    final sessions = await home(tester);
+    final s = sessions.open(Host(id: 'h-px', hostname: '127.0.0.1', port: p.port, username: 'chatty', password: 'pw'));
+    await until(tester, () => s.status == SessionStatus.connected);
     expect(s.status, SessionStatus.connected);
-    // Up for longer than 30 s: the next drop is a new one, retried as soon
-    // as the first was, not later.
-    await overTime(tester, () => false, seconds: 35);
-    expect(s.status, SessionStatus.connected);
-    p.drop();
-    await overTime(tester, () => s.status != SessionStatus.connected, seconds: 5);
-    await settle(tester);
-    expect(lastDelay(), '2', reason: 'the retries started over');
+    // A weak link: what the server sends is held up for a while (and the
+    // check sent once it has been quiet never gets an answer), then comes
+    // in while the check is still waiting.
+    await tester.runAsync(() => p.mode('stall'));
+    await overTime(tester, () => false, seconds: 21); // quiet: a check went out
+    await tester.runAsync(() => p.mode('upfreeze')); // the output comes in
+    await overTime(tester, () => s.status != SessionStatus.connected, seconds: 30);
+    expect(s.status, SessionStatus.connected, reason: 'slow, not dead');
     await closeHome(tester, sessions);
   }, skip: python == null);
 
@@ -896,10 +956,12 @@ void main() {
     await tester.tap(find.byIcon(Icons.send));
     await tester.pump(const Duration(milliseconds: 200));
     expect(find.text('a long message for the agent'), findsNothing, reason: 'sent');
+    await tester.enterText(field, 'the next one'); // a draft, meanwhile
     await overTime(tester, () => s.status != SessionStatus.connected, seconds: 50);
     expect(s.status, isNot(SessionStatus.connected));
     await tester.pump();
-    expect(find.text('a long message for the agent'), findsOneWidget, reason: 'back in the compose bar');
+    expect(find.text('a long message for the agent\n\nthe next one'), findsOneWidget,
+        reason: 'back in the compose bar, before the draft');
     expect(find.textContaining('back in the compose bar'), findsOneWidget);
     await tester.runAsync(() => p.mode('ok'));
     await closeHome(tester, sessions);
