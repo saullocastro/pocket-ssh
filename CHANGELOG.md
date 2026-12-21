@@ -7,8 +7,9 @@ Newest first. Each `## X.Y.Z (date)` section becomes the notes of the GitHub Rel
 - **Several connections open at once.** Back from a terminal now goes to the host list and leaves the session open: connected, and reconnecting by itself as before. Open another host from the list. The open sessions are listed at the top, with how each connection is doing: tap one to go back to it (tapping a host whose session is open does the same). Once two are open, the sessions button in the terminal's top bar switches between them. Close a session with ✕ in the list, or *Close session* in the ⋮ menu.
   - A session in the background keeps running. When its program rings the bell (an agent waiting for you), the phone vibrates and the session is marked *waiting for you* in the list and on the sessions button.
   - Typing, the keyboard and messages belong to the session on screen. A session in the background isn't resized when the keyboard opens over another, so zellij doesn't redraw it over the network for nothing.
-  - A session in the background that needs an answer (a password when it reconnects) comes on screen to ask.
-  - *Keep screen on* stays per host: the screen stays on while any open session wants it.
+  - A session in the background that needs an answer (a password, or a changed host key, when it reconnects) is marked *waiting for you* and asks when you open it, so it never takes over the session you're typing in.
+  - *Keep screen on* stays per host: the screen stays on while any open session wants it, or a file transfer is running in one.
+  - Editing a host whose session is open applies to that session from its next connection (a new startup command, for example).
   - Back from the host list with sessions open asks before closing them. To keep them open, switch apps with Home instead.
 - In zellij, the first swipe after zellij was left and re-entered in the middle of a swipe no longer scrolls the wrong way.
 

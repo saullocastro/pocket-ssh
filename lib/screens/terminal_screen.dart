@@ -235,8 +235,19 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
   @override
   void didUpdateWidget(TerminalScreen old) {
     super.didUpdateWidget(old);
+    if (!identical(old.host, widget.host)) {
+      // Edited in the host list: [h] is the new host from now on (the next
+      // reconnection uses its settings); the screen's own copies follow.
+      if (_title == old.host.title) _title = widget.host.title;
+      _keepScreenOn = widget.host.keepScreenOn;
+      _syncWakelock();
+      _report();
+    }
     if (old.active == widget.active) return;
     if (widget.active) {
+      // A question that waited for this session to be shown can be asked.
+      _shown?.complete();
+      _shown = null;
       // Shown again: the focus for a hardware keyboard (never the
       // on-screen one), unless the compose bar is being written in.
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -249,6 +260,15 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
       _ctrl = false;
       _alt = false;
     }
+  }
+
+  /// Lets go of the focus before this session is left from its own sheet.
+  /// Closing the sheet hands the focus back to this terminal, before the
+  /// switch is drawn, and that would reopen its keyboard for a moment.
+  /// [_focusTerminal] allows the focus again when it is shown.
+  void _leave() {
+    _softKeyboard = false;
+    _focus.canRequestFocus = false;
   }
 
   /// Tells the lists of sessions how this one is doing.
@@ -379,13 +399,16 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
   /// or the option changes. [force] sets it even if it seems unchanged
   /// (after a file transfer has held the screen on by itself).
   void _syncWakelock({bool force = false}) {
+    // A file transfer keeps the screen on by itself, whatever the option,
+    // so the phone locking doesn't stop it.
     final want = mounted &&
-        screenShouldStayOn(
-          option: _keepScreenOn,
-          visible: _visible,
-          sessionOpen: _status != _Status.closed,
-          reconnectPending: _retryTimer?.isActive ?? false,
-        );
+        (_transfers > 0 ||
+            screenShouldStayOn(
+              option: _keepScreenOn,
+              visible: _visible,
+              sessionOpen: _status != _Status.closed,
+              reconnectPending: _retryTimer?.isActive ?? false,
+            ));
     if (want) {
       _wakelockVotes.add(this);
     } else {
@@ -410,11 +433,8 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
         hostId: h.id,
         hostTitle: h.title,
         client: () => _status == _Status.connected ? _client : null,
-        onTransferStart: () => _transfers++,
-        onTransferEnd: () {
-          if (_transfers > 0) _transfers--;
-          _syncWakelock(force: true);
-        },
+        onTransferStart: _transferStarted,
+        onTransferEnd: _transferEnded,
         onConnectionSuspect: () {
           // Not during a transfer: requests then wait behind the file's
           // data, so a slow answer is no sign of a dead connection.
@@ -430,8 +450,9 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     setState(() => _keepScreenOn = !_keepScreenOn);
     _syncWakelock();
     // Remember it for this host (quick connections aren't saved).
-    h.keepScreenOn = _keepScreenOn;
-    Store.updateHost(h).catchError((Object _) {});
+    final on = _keepScreenOn;
+    h.keepScreenOn = on;
+    Store.changeHost(h.id, (saved) => saved.keepScreenOn = on).catchError((Object _) {});
     _snack(_keepScreenOn ? 'The screen stays on while connected to this host' : 'The screen may turn off again');
   }
 
@@ -454,10 +475,25 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     }
   }
 
+  void _transferStarted() {
+    _transfers++;
+    _syncWakelock();
+  }
+
+  void _transferEnded() {
+    if (_transfers > 0) _transfers--;
+    _syncWakelock();
+  }
+
+  @visibleForTesting
+  void debugTransfer({required bool running}) => running ? _transferStarted() : _transferEnded();
+
   bool get _canAutoReconnect => h.autoReconnect && _loggedInOnce && !_userClosed;
 
   @override
   void dispose() {
+    _shown?.complete();
+    _shown = null;
     WidgetsBinding.instance.removeObserver(this);
     _retryTimer?.cancel();
     _countdown?.cancel();
@@ -912,8 +948,8 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     String? message,
     bool obscure = true,
   }) async {
+    await _untilShown();
     if (!mounted) return null;
-    _comeForward();
     final controller = TextEditingController();
     return showDialog<String>(
       context: context,
@@ -955,8 +991,8 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     required String type,
     required String fingerprint,
   }) async {
+    await _untilShown();
     if (!mounted) return _KeyChoice.cancel;
-    _comeForward();
     final result = await showDialog<_KeyChoice>(
       context: context,
       barrierDismissible: false,
@@ -1008,11 +1044,17 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     return result ?? _KeyChoice.cancel;
   }
 
-  /// A session in the background that needs an answer (a password on
-  /// reconnecting, say) comes on screen first, so it's clear who asks.
-  void _comeForward() {
+  Completer<void>? _shown;
+
+  /// A session in the background that needs an answer (a password or a
+  /// passphrase on reconnecting, say) is marked as waiting for you, and
+  /// asks once you open it: never over what you are doing, where your
+  /// typing would go into its question.
+  Future<void> _untilShown() async {
     final session = widget.session;
-    if (session != null && !widget.active) session.show();
+    if (session == null || widget.active) return;
+    session.report(attention: true);
+    await (_shown ??= Completer<void>()).future;
   }
 
   /// Closes this session for good: the connection, and its screen.
@@ -1057,8 +1099,9 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
                   session: s,
                   selected: identical(s, session),
                   onTap: () {
-                    Navigator.pop(ctx);
+                    if (!identical(s, session)) _leave();
                     s.show();
+                    Navigator.pop(ctx);
                   },
                 ),
               const Divider(),
@@ -1066,8 +1109,9 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
                 leading: const Icon(Icons.add),
                 title: const Text('Hosts, or another connection'),
                 onTap: () {
-                  Navigator.pop(ctx);
+                  _leave();
                   session.owner.showList();
+                  Navigator.pop(ctx);
                 },
               ),
             ],

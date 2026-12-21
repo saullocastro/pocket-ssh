@@ -49,6 +49,7 @@ class _HostListScreenState extends State<HostListScreen> {
       MaterialPageRoute(builder: (_) => HostEditScreen(host: existing)),
     );
     if (result == null) return;
+    if (mounted) SessionsScope.maybeOf(context)?.forHost(result.id)?.updateHost(result);
     setState(() {
       final i = _hosts.indexWhere((h) => h.id == result.id);
       if (i >= 0) {

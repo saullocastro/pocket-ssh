@@ -261,12 +261,17 @@ void main() {
     expect(sent('wide'), 'x');
     expect(sent('shell'), isNot(contains('x')), reason: 'typing goes to the session on screen only');
 
-    // The switcher (on screen once two are open) goes back to the first.
+    // The switcher (on screen once two are open) goes back to the first,
+    // without reopening the keyboard of the one left on the way.
+    await tester.tap(find.byTooltip('Show keyboard').hitTestable());
+    await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Sessions').hitTestable());
     await tester.pumpAndSettle();
+    tester.testTextInput.log.clear();
     await tester.tap(find.descendant(of: find.byType(BottomSheet), matching: find.text(a.title)));
     await tester.pumpAndSettle();
     expect(sessions.current, a);
+    expect(keyboardCalls(tester), isNot(contains('TextInput.show')), reason: 'no keyboard flicker on switching');
     await tester.sendKeyEvent(LogicalKeyboardKey.keyY);
     await settle(tester);
     expect(sent('shell'), contains('y'));
@@ -313,17 +318,116 @@ void main() {
     await closeHome(tester, sessions);
   }, skip: python == null);
 
-  testWidgets('Back from the list with sessions open asks before closing them', (tester) async {
+  testWidgets('Back from a session goes to the list; from the list, it asks before closing them', (tester) async {
     final sessions = await home(tester);
-    await openSession(tester, sessions, 'shell');
-    sessions.showList();
+    final a = await openSession(tester, sessions, 'shell');
+    await tester.binding.handlePopRoute(); // the system's Back
     await tester.pumpAndSettle();
+    expect(sessions.current, isNull);
+    expect(sessions.all, [a]);
+    expect(a.status, SessionStatus.connected);
+    expect(find.text('Close the open sessions?'), findsNothing);
+
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(find.text('Close the open sessions?'), findsOneWidget);
     await tester.tap(find.text('Stay'));
     await tester.pumpAndSettle();
     expect(sessions.length, 1);
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  TerminalScreenState stateOf(OpenSession s) => s.key.currentState! as TerminalScreenState;
+
+  testWidgets('an edit in the host list reaches its open session; Keep screen on keeps the edit', (tester) async {
+    await Store.saveHosts([hostFor('shell')]);
+    final sessions = await home(tester);
+    await tester.tap(find.text('shell@127.0.0.1').hitTestable()); // from the list
+    for (var i = 0; i < 100 && (sessions.isEmpty || sessions.all.single.status != SessionStatus.connected); i++) {
+      await settle(tester, rounds: 1);
+    }
+    final a = sessions.all.single;
+    expect(a.status, SessionStatus.connected);
+    await settle(tester);
+
+    sessions.showList();
+    await tester.pumpAndSettle();
+    await tester.longPress(find.textContaining('· open').hitTestable());
+    await tester.pumpAndSettle();
+    await tester.enterText(find.widgetWithText(TextField, 'Startup command (optional)'), 'echo back-in-zellij');
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    await settle(tester, rounds: 3);
+    expect(a.host.startupCommand, 'echo back-in-zellij');
+    expect(stateOf(a).widget.host.startupCommand, 'echo back-in-zellij');
+
+    // Keep screen on, toggled in the session, must not undo the edit.
+    a.show();
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('More').hitTestable());
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(CheckedPopupMenuItem<String>, 'Keep screen on').hitTestable());
+    await tester.pumpAndSettle();
+    await settle(tester, rounds: 3);
+    final saved = (await tester.runAsync(Store.loadHosts))!.single;
+    expect(saved.startupCommand, 'echo back-in-zellij');
+    expect(saved.keepScreenOn, isTrue);
+
+    // The next connection runs the new startup command.
+    stateOf(a).disconnect();
+    await tester.pump();
+    input.clear();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter); // reconnect
+    for (var i = 0; i < 100 && a.status != SessionStatus.connected; i++) {
+      await settle(tester, rounds: 1);
+    }
+    await settle(tester);
+    expect(sent('shell'), contains('echo back-in-zellij\r'));
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('a session in the background that needs a password waits until it is opened', (tester) async {
+    final sessions = await home(tester);
+    final a = await openSession(tester, sessions, 'shell');
+    final b = sessions.open(Host(id: 'h-wide', hostname: '127.0.0.1', port: port, username: 'wide'));
+    a.show(); // b connects in the background
+    for (var i = 0; i < 100 && !b.attention; i++) {
+      await settle(tester, rounds: 1);
+    }
+    expect(b.attention, isTrue, reason: 'marked as waiting for you');
+    expect(find.text('Password'), findsNothing, reason: 'not asked over the session on screen');
+    expect(sessions.current, a);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyQ);
+    await settle(tester);
+    expect(sent('shell'), contains('q'), reason: 'typing still goes to the session on screen');
+
+    b.show();
+    await tester.pumpAndSettle();
+    expect(find.text('Password'), findsOneWidget);
+    await tester.enterText(find.descendant(of: find.byType(AlertDialog), matching: find.byType(TextField)), 'pw');
+    await tester.tap(find.text('OK'));
+    for (var i = 0; i < 100 && b.status != SessionStatus.connected; i++) {
+      await settle(tester, rounds: 1);
+    }
+    expect(b.status, SessionStatus.connected);
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets("a file transfer keeps the screen on when another session lets it go", (tester) async {
+    final fake = FakeWakelock();
+    final real = wakelockPlusPlatformInstance;
+    wakelockPlusPlatformInstance = fake;
+    addTearDown(() => wakelockPlusPlatformInstance = real);
+    final sessions = await home(tester);
+    final a = await openSession(tester, sessions, 'shell'); // Keep screen on off
+    final b = await openSession(tester, sessions, 'wide', keepScreenOn: true);
+    stateOf(a).debugTransfer(running: true);
+    expect(fake.on, isTrue);
+    stateOf(b).disconnect(); // b no longer needs the screen on
+    await tester.pump();
+    expect(fake.on, isTrue, reason: "a's transfer still needs it");
+    stateOf(a).debugTransfer(running: false);
+    expect(fake.on, isFalse);
     await closeHome(tester, sessions);
   }, skip: python == null);
 

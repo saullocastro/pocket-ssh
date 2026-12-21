@@ -10,11 +10,21 @@ enum SessionStatus { connecting, connected, reconnecting, closed }
 /// all, while the user looks at the host list or another session, until it
 /// is closed.
 class OpenSession {
-  OpenSession._(this.owner, this.id, this.host, {required this.openFiles});
+  OpenSession._(this.owner, this.id, this._host, {required this.openFiles});
 
   final Sessions owner;
   final int id;
-  final Host host;
+  Host _host;
+
+  /// The host's settings as last saved: an edit made in the host list
+  /// while the session is open applies from its next (re)connection.
+  Host get host => _host;
+
+  void updateHost(Host host) {
+    if (identical(host, _host)) return;
+    _host = host;
+    owner._changed();
+  }
 
   /// Open the file browser as soon as the first login works.
   final bool openFiles;
