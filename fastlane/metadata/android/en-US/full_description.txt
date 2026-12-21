@@ -11,6 +11,7 @@
 
 <p><b>Comfortable typing</b></p>
 <ul>
+<li>The on-screen keyboard opens only with its button, never because you tapped or scrolled. A Bluetooth keyboard works too.</li>
 <li>A compose bar: a normal text box with autocorrect and voice dictation. A long message goes in as one paste, followed by Enter.</li>
 <li>An extra keys row: Esc, Tab, Shift+Tab, sticky Ctrl and Alt, arrows, Home, End, PgUp, PgDn, F1 to F12 and common symbols.</li>
 <li>The phone vibrates on the terminal bell, for example when an agent is waiting for you.</li>
@@ -28,6 +29,12 @@
 <li>Password, keyboard-interactive (one-time codes) and key login: Ed25519, ECDSA or RSA, or generate an Ed25519 key in the app.</li>
 <li>Host key checks: the app asks you to trust a server once and warns loudly if its key changes.</li>
 <li>Secrets are encrypted with a key held in the Android Keystore.</li>
+</ul>
+
+<p><b>Made for touch</b></p>
+<ul>
+<li>Swipe through the scrollback, or the scrollback of zellij, tmux and vim, at the speed of your finger; tap to focus a zellij pane.</li>
+<li>Pinch to zoom the text. For wide output, make the terminal wider than the screen and pan sideways.</li>
 </ul>
 
 <p>A full xterm-256color terminal: vim, htop, tmux, nano and mc work, with colours, mouse support, scrollback and copy and paste.</p>
