@@ -742,10 +742,10 @@ class _SftpScreenState extends State<SftpScreen> {
                 physics: const AlwaysScrollableScrollPhysics(),
                 child: SizedBox(
                   height: box.maxHeight,
-                  child: const EmptyState(
+                  child: EmptyState(
                     icon: Icons.folder_open,
                     title: 'This folder is empty',
-                    message: 'Tap Upload to put a file from the phone here.',
+                    message: _transfer == null ? 'Tap Upload to put a file from the phone here.' : null,
                   ),
                 ),
               ),

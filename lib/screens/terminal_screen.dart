@@ -672,7 +672,8 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
         });
       }
     }
-    if (!isMouseReport(data)) _touchKey.currentState?.revealCursor();
+    // Only what the user typed brings a panned view back to the cursor.
+    if (!isTerminalReport(data)) _touchKey.currentState?.revealCursor();
     // The oldest mouse encoding sends its numbers as single bytes.
     final raw = data.startsWith('\x1b[M') && _terminal.mouseReportMode == MouseReportMode.normal;
     session.write(Uint8List.fromList(raw ? latin1.encode(data) : utf8.encode(data)));

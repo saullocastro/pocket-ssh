@@ -47,9 +47,20 @@ double terminalWidth({required int columns, required double available, required 
 /// Whether [data], about to go to the server, is a mouse report.
 bool isMouseReport(String data) => data.startsWith('\x1b[<') || data.startsWith('\x1b[M');
 
-/// Whether [data] is a mouse report or a bracketed paste rather than
-/// something typed: sticky Ctrl and Alt must leave those alone.
-bool isTerminalReport(String data) => isMouseReport(data) || data.startsWith('\x1b[200~');
+/// Whether [data] is the terminal answering a program's query by itself:
+/// device attributes (ESC [ ? … c), cursor position (ESC [ row ; col R),
+/// status (ESC [ 0 n), or an OSC or DCS reply.
+bool isAutomaticReply(String data) =>
+    RegExp(r'^\x1b\[[?>]?[0-9;]*c$').hasMatch(data) ||
+    RegExp(r'^\x1b\[[0-9]+;[0-9]+R$').hasMatch(data) ||
+    data == '\x1b[0n' ||
+    data.startsWith('\x1b]') ||
+    data.startsWith('\x1bP');
+
+/// Whether [data] is a mouse report, a bracketed paste or an automatic reply
+/// rather than something typed: sticky Ctrl and Alt must leave those alone.
+bool isTerminalReport(String data) =>
+    isMouseReport(data) || data.startsWith('\x1b[200~') || isAutomaticReply(data);
 
 /// A mouse report for button [code] at the 0-based cell [at], in the
 /// encoding the program asked for; null if it can't be encoded.
@@ -91,6 +102,25 @@ class TouchWheelMouseHandler implements TerminalMouseHandler {
 
   TerminalMouseButton? _direction;
   int _lines = 0;
+  CellOffset? _touch;
+
+  /// A finger touched the terminal at [cell] (as the view's getCellOffset
+  /// gives it). The wheel events of this swipe are reported there (xterm
+  /// would report them at a cell computed from the screen position, rows
+  /// too low), and its first one goes out at once.
+  void touchStarted(CellOffset cell) {
+    _touch = cell;
+    _direction = null;
+    _lines = 0;
+  }
+
+  /// [at] counts rows from the top of the scrollback; programs count from
+  /// the top of the screen.
+  static CellOffset _onScreen(CellOffset at, TerminalState state) {
+    if (state is! Terminal) return at;
+    final top = state.buffer.lines.length - state.viewHeight;
+    return CellOffset(at.x, (at.y - top).clamp(0, state.viewHeight - 1));
+  }
 
   @override
   String? call(TerminalMouseEvent event) {
@@ -112,14 +142,14 @@ class TouchWheelMouseHandler implements TerminalMouseHandler {
         TerminalMouseButton.wheelLeft => 66,
         _ => 67,
       };
-      return mouseReport(code, event.position, state.mouseReportMode);
+      return mouseReport(code, _onScreen(_touch ?? event.position, state), state.mouseReportMode);
     }
     if (button == TerminalMouseButton.left) {
       return switch (state.mouseMode) {
         MouseMode.none => null,
         // Only presses are reported in this mode.
-        MouseMode.clickOnly => down ? mouseReport(0, event.position, state.mouseReportMode) : null,
-        _ => mouseReport(0, event.position, state.mouseReportMode, release: !down),
+        MouseMode.clickOnly => down ? mouseReport(0, _onScreen(event.position, state), state.mouseReportMode) : null,
+        _ => mouseReport(0, _onScreen(event.position, state), state.mouseReportMode, release: !down),
       };
     }
     return inner(event);
@@ -282,6 +312,12 @@ class TouchTerminalState extends State<TouchTerminal> {
   void _down(PointerDownEvent e) {
     _pointers[e.pointer] = e.localPosition;
     if (_pointers.length == 1) {
+      final view = widget.viewKey.currentState;
+      final handler = widget.terminal.mouseHandler;
+      if (view != null && handler is TouchWheelMouseHandler) {
+        final render = view.renderTerminal;
+        handler.touchStarted(render.getCellOffset(render.globalToLocal(e.position)));
+      }
       _scrolling.removeWhere((c) => !c.mounted);
       _start = e.localPosition;
       _swiped = false;

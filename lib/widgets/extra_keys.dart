@@ -62,9 +62,18 @@ class ExtraKeysBar extends StatelessWidget {
       ],
       [
         for (final (i, k) in const [
-          TerminalKey.f1, TerminalKey.f2, TerminalKey.f3, TerminalKey.f4,
-          TerminalKey.f5, TerminalKey.f6, TerminalKey.f7, TerminalKey.f8,
-          TerminalKey.f9, TerminalKey.f10, TerminalKey.f11, TerminalKey.f12,
+          TerminalKey.f1,
+          TerminalKey.f2,
+          TerminalKey.f3,
+          TerminalKey.f4,
+          TerminalKey.f5,
+          TerminalKey.f6,
+          TerminalKey.f7,
+          TerminalKey.f8,
+          TerminalKey.f9,
+          TerminalKey.f10,
+          TerminalKey.f11,
+          TerminalKey.f12,
         ].indexed)
           _Key('F${i + 1}', onTap: () => onKey(k)),
       ],
@@ -78,10 +87,7 @@ class ExtraKeysBar extends StatelessWidget {
           scrollDirection: Axis.horizontal,
           padding: const EdgeInsets.symmetric(horizontal: 4),
           children: [
-            for (final (i, group) in groups.indexed) ...[
-              if (i > 0) const SizedBox(width: 8),
-              ...group,
-            ],
+            for (final (i, group) in groups.indexed) ...[if (i > 0) const SizedBox(width: 8), ...group],
           ],
         ),
       ),
@@ -114,21 +120,33 @@ class _Key extends StatefulWidget {
 
 class _KeyState extends State<_Key> {
   bool _down = false;
-  bool _holding = false;
+  int _hold = 0; // the current hold; 0 = not held
 
-  // Arrow and paging keys repeat while held, like a real keyboard.
+  // Arrow, paging and Del keys repeat while held, like a real keyboard.
   Future<void> _startRepeat() async {
-    _holding = true;
+    final hold = ++_holdCount;
+    _hold = hold;
     await Future<void>.delayed(const Duration(milliseconds: 350));
-    while (_holding && mounted) {
+    while (_hold == hold && mounted) {
       widget.onTap();
       await Future<void>.delayed(const Duration(milliseconds: 60));
     }
   }
 
+  int _holdCount = 0;
+
+  /// Stops repeating. Called when the finger lifts or the system takes the
+  /// touch away (the notification shade, a back gesture, a call): a repeat
+  /// that outlived its finger would keep deleting or scrolling.
+  void _stopRepeat() {
+    if (_hold == 0 && !_down) return;
+    _hold = 0;
+    if (mounted) setState(() => _down = false);
+  }
+
   @override
   void dispose() {
-    _holding = false;
+    _hold = 0;
     super.dispose();
   }
 
@@ -138,8 +156,8 @@ class _KeyState extends State<_Key> {
     final Color fill = active
         ? TerminalColors.accent
         : _down
-            ? TerminalColors.keyPressed
-            : TerminalColors.key;
+        ? TerminalColors.keyPressed
+        : TerminalColors.key;
     // A plain GestureDetector (not a button) so tapping a key never takes
     // the focus and never opens or hides the on-screen keyboard. The whole
     // 48 dp tall cell reacts, not only the drawn key.
@@ -148,39 +166,43 @@ class _KeyState extends State<_Key> {
       toggled: widget.sticky ? active : null,
       label: widget.semantics ?? widget.label,
       excludeSemantics: true,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTapDown: (_) => setState(() => _down = true),
-        onTapCancel: () => setState(() => _down = false),
-        onTapUp: (_) {
-          setState(() => _down = false);
-          widget.onTap();
-        },
-        onLongPressStart: widget.repeat ? (_) => _startRepeat() : null,
-        onLongPressEnd: widget.repeat
-            ? (_) {
-                _holding = false;
-                setState(() => _down = false);
-              }
-            : null,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 6),
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 80),
-            padding: const EdgeInsets.symmetric(horizontal: 10),
-            alignment: Alignment.center,
-            constraints: const BoxConstraints(minWidth: 44),
-            decoration: BoxDecoration(
-              color: fill,
-              borderRadius: BorderRadius.circular(8),
-              border: widget.sticky && !active ? Border.all(color: TerminalColors.accent.withValues(alpha: 0.5)) : null,
-            ),
-            child: Text(
-              widget.label,
-              style: TextStyle(
-                color: active ? TerminalColors.onAccent : Colors.white,
-                fontSize: 15,
-                fontWeight: widget.sticky || active ? FontWeight.w600 : FontWeight.w500,
+      // The Listener sees every lift and cancel of the finger, also when
+      // the long-press recognizer doesn't report one.
+      child: Listener(
+        onPointerUp: widget.repeat ? (_) => _stopRepeat() : null,
+        onPointerCancel: widget.repeat ? (_) => _stopRepeat() : null,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTapDown: (_) => setState(() => _down = true),
+          onTapCancel: () => setState(() => _down = false),
+          onTapUp: (_) {
+            setState(() => _down = false);
+            widget.onTap();
+          },
+          onLongPressStart: widget.repeat ? (_) => _startRepeat() : null,
+          onLongPressEnd: widget.repeat ? (_) => _stopRepeat() : null,
+          onLongPressCancel: widget.repeat ? _stopRepeat : null,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 6),
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 80),
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              alignment: Alignment.center,
+              constraints: const BoxConstraints(minWidth: 44),
+              decoration: BoxDecoration(
+                color: fill,
+                borderRadius: BorderRadius.circular(8),
+                border: widget.sticky && !active
+                    ? Border.all(color: TerminalColors.accent.withValues(alpha: 0.5))
+                    : null,
+              ),
+              child: Text(
+                widget.label,
+                style: TextStyle(
+                  color: active ? TerminalColors.onAccent : Colors.white,
+                  fontSize: 15,
+                  fontWeight: widget.sticky || active ? FontWeight.w600 : FontWeight.w500,
+                ),
               ),
             ),
           ),

@@ -308,6 +308,7 @@ void main() {
     expect(events.length, greaterThanOrEqualTo(lines / 3 - 2));
     expect(press.hasMatch(up), isFalse, reason: 'the swipe was no click');
     expect(up.replaceAll(wheel, ''), isEmpty, reason: 'nothing else, no arrow keys');
+    final wheelCell = RegExp(r';(\d+;\d+)M').firstMatch(events.first.group(0)!)!.group(1);
 
     input.clear();
     await slowSwipe(tester, center, const Offset(0, 200));
@@ -324,6 +325,9 @@ void main() {
     await settle(tester);
     final click = sent('mouse');
     expect(press.firstMatch(click)?.start, 0, reason: 'a press, unchanged: $click');
+    // The swipe's wheel events went to the cell where it started, the same
+    // cell a tap there clicks (zellij scrolls the pane under the finger).
+    expect(RegExp(r'<0;(\d+;\d+)M').firstMatch(click)!.group(1), wheelCell);
     expect(release.hasMatch(click), isTrue);
     expect(click.endsWith('\x03'), isTrue, reason: 'then Ctrl+C');
     await close(tester);
@@ -441,6 +445,55 @@ void main() {
       );
       expect(wheelAt(TouchWheelMouseHandler(), TerminalMouseButton.wheelDown, Terminal()), isNull);
     });
+
+    test('each new touch scrolls at once, even in the same direction', () {
+      final t = Terminal()..write('\x1b[?1000h\x1b[?1006h');
+      final h = TouchWheelMouseHandler();
+      expect(wheelAt(h, TerminalMouseButton.wheelDown, t), isNotNull);
+      expect(wheelAt(h, TerminalMouseButton.wheelDown, t), isNull); // same swipe
+      h.touchStarted(const CellOffset(1, 1)); // a new, short swipe
+      expect(wheelAt(h, TerminalMouseButton.wheelDown, t), isNotNull);
+    });
+
+    test('the wheel is reported where the finger touched', () {
+      final t = Terminal()..write('\x1b[?1000h\x1b[?1006h');
+      final h = TouchWheelMouseHandler()..touchStarted(const CellOffset(30, 5));
+      // xterm's own position for the wheel is computed from the screen
+      // position, rows too low; the touched cell is used instead.
+      expect(wheelAt(h, TerminalMouseButton.wheelUp, t), '\x1b[<64;31;6M');
+    });
+
+    test('rows count from the top of the screen, not of the scrollback', () {
+      final t = Terminal(maxLines: 1000);
+      for (var i = 0; i < 100; i++) {
+        t.write('line $i\r\n');
+      }
+      t.write('\x1b[?1000h\x1b[?1006h'); // e.g. fzf --height, in the main screen
+      final top = t.buffer.lines.length - t.viewHeight;
+      expect(top, greaterThan(0));
+      final h = TouchWheelMouseHandler();
+      String? click(int row) => h(TerminalMouseEvent(
+            button: TerminalMouseButton.left,
+            buttonState: TerminalMouseButtonState.down,
+            position: CellOffset(4, row),
+            state: t,
+            platform: TerminalTargetPlatform.android,
+          ));
+      expect(click(top + 2), '\x1b[<0;5;3M', reason: 'the third row on screen');
+      h.touchStarted(CellOffset(4, top + 7));
+      expect(wheelAt(h, TerminalMouseButton.wheelDown, t), '\x1b[<65;5;8M');
+    });
+  });
+
+  test("the terminal's own replies are not typing", () {
+    for (final reply in ['\x1b[?1;2c', '\x1b[>0;276;0c', '\x1b[24;80R', '\x1b[0n', '\x1b]11;rgb:0000/0000/0000\x1b\\']) {
+      expect(isAutomaticReply(reply), isTrue, reason: reply);
+      expect(isTerminalReport(reply), isTrue, reason: reply);
+    }
+    for (final typed in ['a', '\x1b[A', '\x1b[3~', '\r', '\x1bOR']) {
+      expect(isAutomaticReply(typed), isFalse, reason: typed);
+      expect(isTerminalReport(typed), isFalse, reason: typed);
+    }
   });
 
   test('mouse reports in each encoding', () {
