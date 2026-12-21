@@ -2,6 +2,15 @@
 
 Newest first. Each `## X.Y.Z (date)` section becomes the notes of the GitHub Release for `vX.Y.Z`.
 
+## 1.6.1 (2026-12-21)
+
+- **A connection that died is noticed while you look at it.** When the phone changes network while connected, the old connection can die without anything saying so; the terminal then sat *connected* but frozen for minutes. Now, while the app is on screen, each connection is checked every 15 s: if the server doesn't answer within 10 s, the app says so (*The server stopped answering.*) and reconnects. No checks run while a file transfer is going, or while the app is in the background.
+- **Automatic reconnects end when the login works but the shell doesn't stay.** A startup command that ends at once (`zellij attach main` without `--create`, after the server rebooted and the session is gone) made the app log in and reconnect over and over, without end. The retries now start over only once a connection has stayed up for 30 s, so in that case they run out after six tries, and Enter or ⟳ tries again.
+- **An encrypted key's passphrase is asked once per session**, not on every reconnect, when it isn't saved with the host. Like a typed password, it is kept only in memory while the session is open, and forgotten when you change the host's key.
+- A password or passphrase dialog goes away when its connection does (the server gave up on the login meanwhile), instead of staying on screen for a connection that is gone.
+- **Send in the compose bar reconnects** a disconnected session, instead of only saying *Not connected*. The message stays in the compose bar: send it once connected.
+- When the app and the server have no key exchange or cipher in common, the message says so (*Could not set up a secure connection: No matching key exchange algorithm.*) instead of *Login did not complete*.
+
 ## 1.6.0 (2026-12-21)
 
 - **Several connections open at once.** Back from a terminal now goes to the host list and leaves the session open: connected, and reconnecting by itself as before. Open another host from the list. The open sessions are listed at the top, with how each connection is doing: tap one to go back to it (tapping a host whose session is open does the same). A session that is disconnected connects again when you go to it this way, or from the sessions button. Once two are open, the sessions button in the terminal's top bar switches between them. Close a session with ✕ in the list, or *Close session* in the ⋮ menu.

@@ -30,6 +30,9 @@ const screens = {
 };
 
 /// A mouse-wheel report (SGR), as zellij asks for: 64 up, 65 down.
+/// An RSA key encrypted with the passphrase "secret".
+const encryptedKey = '-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,DC23CECA21FA8018FAD029E213CBBC97\n\njMEkD5Wc84e6hIbj6BkjHscGnb6szKa1syi9v+QPtauVHordTfi7mGgCsFqZsfHQ\nCHTsabHSh8FjOf3t9v6ZIs+2PNotb6HJo/h/dHmYu7HOpc+8hIuME30NilQSdnpV\nglq8IX2BrBcZombrlg+hLLgRfI8n6aUxg0Y40VUZf/srU6qJ+fKDufqoD5Tp8Itn\nt6g9PSaRkMvUHs2Rp75hqcZ0FN6s1VIWvSsHiA7efxhY4bEzL4dDtMLRTotY65F1\ny850yU0hPcJSU72JLTFtP0O+5e2wTGlJpSNk8Xx6kbNwCP2sFiKf3LL1o9dmqmyz\n4+RATeMQMKReixNJuJxUTTHDiHsbCXGDQmeQKzudogaKX0xVWKx9Dj0ceAgxlu96\nFyH1W9ORVEGQ58bMXBl9LH+gE6JWpwDYmK7AYeUsoUPp5BMCfFqWam48dwhlPHRU\nNeC3ISs5Ab3g2NekG6zThZ1VP+XwhpI/lB893u7/Xu6ZxCACHDisn/Oqi/dRFSjn\nnzO51HB1gqhnzSr+/fOdRWAKSSUvUAtoBNnCk7iGpoldviYH5taB06GJjaThxNsp\nTWJ6GDHoI0hiwWi5/l1NTq6voAb9kIcBdeMlmtuNrvqoVdrOIR4Lf9jfHCISXC3x\nMeuMZgWtxcGuYq5CBzqQU4ldOTN+i0wf4Ve3GkpqLCzooyYliklWTfo0hl+SMSQQ\nYQ6TpUGAhm5SxzyRAl0UP2g5ngsmSUNDZAwIzata8jiU7VA8XfuIZsSTTSpS9S57\nE/r1sC24/UUNGszpbRS6eKEP2P2l6QcTRmgs6APJxRk/Zqul4ERtR4rnMkUrx69G\n5uXY372EL6oGjlpWpJlHUspylShwfq+XRhzFhSoEfNRH7Kqz/VU0go9CEVZ4feBu\n+SxA3OX2Rl0hZBnx5rR+mEP5SKqM6PZsi6rSsF9wFr7/MN41dRNPVyLIkA75zNIs\n8ej9GXdygXxZ1dCbH7OqP+Qh5sXz8qqPJeXMv3SEGsWE/v8ICAvy2E7NeTJ4kdh0\n5CPHVrAVifUi4Nouu9+ijoGqR+MfWmFtaEqO2j3Ne8slt/BWh7OnM8b3/S+XGif1\nBGeqvNhdnIsQ8z+rdUkupgooCSrcYoAosU/ntiaGPIFqr2bpuF3T1wlePZq4PVhV\necQBG5J9rJe5gWyCRxQ2mFCvKncKwa/KUwgmSIlpGOyEbanVoI/rnOMdR+KDjuF4\nQAqylN5RSFpj1+wgIFBZgcP3NlxJ9P1vvNKM/vXJ8Kz6mbfoJ9Vk8jkkSSs7mgVm\nszLLvW/qfUknSv/EA/9vSfmdNomvU2QotLGFZ/EbOIKbAy88ZWFDRM5edwLW+w8J\no0+HkydmQ3TarY23kxybQthKtgMCXii+s50Pc1m6jzrWuNKVLfCKSYPaIsAvMz3Y\nmukvTCeEmR+Fa4x4oSlAWV2ckzMH4V1/13+VZl4oahPYxx1gX+LdBd2ywgf9XiOj\n87Zh1dVvRovPhj1Dv3JKS4PWDZ8UyfKFXdsOI1WXmQXlA4Tj6qdYrsj7cn00qRQz\nMS0UzNvhiMGio/Hw4NuoUcdCTn4BW2+Uf9xTw55mZCSxAXIY4ewtn5w9UCldhg9q\n-----END RSA PRIVATE KEY-----\n\n';
+
 final wheel = RegExp(r'\x1b\[<(64|65);\d+;\d+M');
 
 /// A left-button press or release (SGR).
@@ -688,7 +691,9 @@ void main() {
 
   /// A TCP proxy in front of the test server: [mode] 'ok', 'reset' (accept
   /// then close: dies in the SSH handshake), 'hole' (accept, never answer),
-  /// 'down' (no listener: connection refused).
+  /// 'freeze' (as 'hole', and open connections stop carrying anything but
+  /// stay open: a phone that changed network), 'down' (no listener:
+  /// connection refused).
   Future<({int port, void Function() drop, Future<void> Function(String) mode})> proxy(WidgetTester tester) async {
     final r = (await tester.runAsync(() async {
       ServerSocket? server = await ServerSocket.bind('127.0.0.1', 0);
@@ -703,7 +708,7 @@ void main() {
             // A proxy for a network that breaks: errors on its own
             // sockets (a reset peer) are what it is for.
             c.done.ignore();
-            if (m == 'hole') {
+            if (m == 'hole' || m == 'freeze') {
               open.add(c);
               c.listen((_) {}, onError: (_) {});
               return;
@@ -712,8 +717,9 @@ void main() {
               final up = await Socket.connect('127.0.0.1', port);
               up.done.ignore();
               open..add(c)..add(up);
-              c.listen(up.add, onDone: () => up.destroy(), onError: (_) => up.destroy());
-              up.listen(c.add, onDone: () => c.destroy(), onError: (_) => c.destroy());
+              // 'freeze': nothing gets through any more, and nothing closes.
+              c.listen((d) => m == 'freeze' ? null : up.add(d), onDone: () => up.destroy(), onError: (_) => up.destroy());
+              up.listen((d) => m == 'freeze' ? null : c.add(d), onDone: () => c.destroy(), onError: (_) => c.destroy());
             } catch (_) {
               c.destroy();
             }
@@ -810,6 +816,101 @@ void main() {
     await closeHome(tester, sessions);
   }, skip: python == null);
 
+  testWidgets('a connection that stops answering is noticed and reconnected', (tester) async {
+    final p = await proxy(tester);
+    final sessions = await home(tester);
+    final s = await throughProxy(tester, sessions, p.port);
+    // Nothing gets through any more, but nothing closes the connection
+    // either (a phone that changed network): it must not sit there looking
+    // connected.
+    await tester.runAsync(() => p.mode('freeze'));
+    await overTime(tester, () => s.status != SessionStatus.connected, seconds: 40);
+    expect(s.status, isNot(SessionStatus.connected), reason: 'the dead connection was noticed');
+    expect(screenText(s), contains('The server stopped answering.'));
+    await tester.runAsync(() => p.mode('ok'));
+    await overTime(tester, () => s.status == SessionStatus.connected, seconds: 90);
+    expect(s.status, SessionStatus.connected, reason: 'and reconnected');
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('a shell that ends at once is not reconnected to forever', (tester) async {
+    final sessions = await home(tester);
+    final s = sessions.open(hostFor('quit'));
+    await until(tester, () => s.status != SessionStatus.connecting);
+    // Each login works, and its shell ends at once: the retries still run
+    // out, rather than going on for as long as the phone is on.
+    await overTime(tester, () => s.status == SessionStatus.closed, seconds: 200);
+    expect(s.status, SessionStatus.closed, reason: 'gave up reconnecting');
+    expect(screenText(s), contains('Press Enter or tap ⟳ to reconnect.'));
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('a key passphrase is asked once, not on every reconnect', (tester) async {
+    final p = await proxy(tester);
+    final sessions = await home(tester);
+    final s = sessions.open(Host(id: 'h-key', hostname: '127.0.0.1', port: p.port, username: 'shell', password: 'pw',
+        auth: AuthMethod.key, privateKey: encryptedKey));
+    await until(tester, () => find.text('Key passphrase').evaluate().isNotEmpty);
+    expect(find.text('Key passphrase'), findsOneWidget);
+    await tester.enterText(dialogField(), 'secret');
+    await tester.tap(find.text('OK'));
+    await tester.pump();
+    // The test server takes no keys: the login goes on with the password.
+    await until(tester, () => s.status == SessionStatus.connected);
+    expect(s.status, SessionStatus.connected);
+    p.drop(); // the network drops: reconnecting by itself
+    await overTime(tester, () => s.status == SessionStatus.connecting, seconds: 10);
+    expect(s.status, SessionStatus.connecting);
+    await until(tester, () => s.status == SessionStatus.connected || find.text('Key passphrase').evaluate().isNotEmpty);
+    expect(find.text('Key passphrase'), findsNothing, reason: 'the passphrase typed before is still known');
+    expect(s.status, SessionStatus.connected);
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('a password dialog goes away with its connection', (tester) async {
+    final slow = await extraServer(tester, ['--login-timeout', '2'], trust: true);
+    final sessions = await home(tester);
+    final s = sessions.open(Host(id: 'h-slow', hostname: '127.0.0.1', port: slow, username: 'shell'));
+    await until(tester, () => find.text('Password').evaluate().isNotEmpty);
+    expect(find.text('Password'), findsOneWidget);
+    // Left unanswered, the server gives up on the login and closes.
+    await until(tester, () => s.status == SessionStatus.closed);
+    await tester.pumpAndSettle();
+    expect(s.status, SessionStatus.closed);
+    expect(find.text('Password'), findsNothing, reason: 'no dialog for a connection that is gone');
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('Send in the compose bar reconnects a closed session, keeping the message', (tester) async {
+    final sessions = await home(tester);
+    final good = hostFor('shell');
+    final s = sessions.open(good.copy(id: good.id)..port = 1); // refused
+    await until(tester, () => s.status == SessionStatus.closed);
+    expect(s.status, SessionStatus.closed);
+    s.updateHost(good);
+    await tester.pump();
+    await tester.tap(find.byTooltip('Compose bar').hitTestable());
+    await tester.pumpAndSettle();
+    await tester.enterText(find.widgetWithText(TextField, 'Write a message…'), 'hello agent');
+    await tester.tap(find.byIcon(Icons.send));
+    await tester.pump();
+    await until(tester, () => s.status == SessionStatus.connected);
+    expect(s.status, SessionStatus.connected, reason: 'Send reconnected');
+    expect(find.text('hello agent'), findsOneWidget, reason: 'the message is kept, to send once connected');
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('a key exchange the app lacks is named as such', (tester) async {
+    final odd = await extraServer(tester, ['--kex', 'curve448-sha512'], trust: true);
+    final sessions = await home(tester);
+    final s = sessions.open(Host(id: 'h-kex', hostname: '127.0.0.1', port: odd, username: 'shell', password: 'pw'));
+    await until(tester, () => s.status == SessionStatus.closed);
+    await settle(tester);
+    expect(s.status, SessionStatus.closed, reason: 'not retried');
+    expect(screenText(s), contains('Could not set up a secure connection: No matching key exchange algorithm.'));
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
   testWidgets('a server that locks you out after a wrong password is not retried', (tester) async {
     final strict = await extraServer(tester, ['--max-auth-tries', '2'], trust: true);
     final p = await proxy(tester);
@@ -873,7 +974,7 @@ void main() {
     // The host's key is now an encrypted one: the new attempt asks for its
     // passphrase while the old attempt's error comes in.
     s.updateHost(Host(id: 'h-px', hostname: '127.0.0.1', port: p.port, username: 'shell', password: 'pw',
-        auth: AuthMethod.key, privateKey: '-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,DC23CECA21FA8018FAD029E213CBBC97\n\njMEkD5Wc84e6hIbj6BkjHscGnb6szKa1syi9v+QPtauVHordTfi7mGgCsFqZsfHQ\nCHTsabHSh8FjOf3t9v6ZIs+2PNotb6HJo/h/dHmYu7HOpc+8hIuME30NilQSdnpV\nglq8IX2BrBcZombrlg+hLLgRfI8n6aUxg0Y40VUZf/srU6qJ+fKDufqoD5Tp8Itn\nt6g9PSaRkMvUHs2Rp75hqcZ0FN6s1VIWvSsHiA7efxhY4bEzL4dDtMLRTotY65F1\ny850yU0hPcJSU72JLTFtP0O+5e2wTGlJpSNk8Xx6kbNwCP2sFiKf3LL1o9dmqmyz\n4+RATeMQMKReixNJuJxUTTHDiHsbCXGDQmeQKzudogaKX0xVWKx9Dj0ceAgxlu96\nFyH1W9ORVEGQ58bMXBl9LH+gE6JWpwDYmK7AYeUsoUPp5BMCfFqWam48dwhlPHRU\nNeC3ISs5Ab3g2NekG6zThZ1VP+XwhpI/lB893u7/Xu6ZxCACHDisn/Oqi/dRFSjn\nnzO51HB1gqhnzSr+/fOdRWAKSSUvUAtoBNnCk7iGpoldviYH5taB06GJjaThxNsp\nTWJ6GDHoI0hiwWi5/l1NTq6voAb9kIcBdeMlmtuNrvqoVdrOIR4Lf9jfHCISXC3x\nMeuMZgWtxcGuYq5CBzqQU4ldOTN+i0wf4Ve3GkpqLCzooyYliklWTfo0hl+SMSQQ\nYQ6TpUGAhm5SxzyRAl0UP2g5ngsmSUNDZAwIzata8jiU7VA8XfuIZsSTTSpS9S57\nE/r1sC24/UUNGszpbRS6eKEP2P2l6QcTRmgs6APJxRk/Zqul4ERtR4rnMkUrx69G\n5uXY372EL6oGjlpWpJlHUspylShwfq+XRhzFhSoEfNRH7Kqz/VU0go9CEVZ4feBu\n+SxA3OX2Rl0hZBnx5rR+mEP5SKqM6PZsi6rSsF9wFr7/MN41dRNPVyLIkA75zNIs\n8ej9GXdygXxZ1dCbH7OqP+Qh5sXz8qqPJeXMv3SEGsWE/v8ICAvy2E7NeTJ4kdh0\n5CPHVrAVifUi4Nouu9+ijoGqR+MfWmFtaEqO2j3Ne8slt/BWh7OnM8b3/S+XGif1\nBGeqvNhdnIsQ8z+rdUkupgooCSrcYoAosU/ntiaGPIFqr2bpuF3T1wlePZq4PVhV\necQBG5J9rJe5gWyCRxQ2mFCvKncKwa/KUwgmSIlpGOyEbanVoI/rnOMdR+KDjuF4\nQAqylN5RSFpj1+wgIFBZgcP3NlxJ9P1vvNKM/vXJ8Kz6mbfoJ9Vk8jkkSSs7mgVm\nszLLvW/qfUknSv/EA/9vSfmdNomvU2QotLGFZ/EbOIKbAy88ZWFDRM5edwLW+w8J\no0+HkydmQ3TarY23kxybQthKtgMCXii+s50Pc1m6jzrWuNKVLfCKSYPaIsAvMz3Y\nmukvTCeEmR+Fa4x4oSlAWV2ckzMH4V1/13+VZl4oahPYxx1gX+LdBd2ywgf9XiOj\n87Zh1dVvRovPhj1Dv3JKS4PWDZ8UyfKFXdsOI1WXmQXlA4Tj6qdYrsj7cn00qRQz\nMS0UzNvhiMGio/Hw4NuoUcdCTn4BW2+Uf9xTw55mZCSxAXIY4ewtn5w9UCldhg9q\n-----END RSA PRIVATE KEY-----\n\n'));
+        auth: AuthMethod.key, privateKey: encryptedKey));
     await tester.pump();
     await tester.runAsync(() => p.mode('reset'));
     await tester.sendKeyEvent(LogicalKeyboardKey.enter); // gives up the stuck attempt

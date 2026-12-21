@@ -69,6 +69,11 @@ def load_screen(path):
 def screens_process(folder):
     async def run(process):
         user = process.get_extra_info("username")
+        if user == "quit":
+            # A shell that ends at once, as `zellij attach main` does when
+            # there is no session "main".
+            process.exit(1)
+            return
         size = process.term_size
         print(f"SIZE {user} {size[0]} {size[1]}", flush=True)
         process.stdout.write(load_screen(f"{folder}/{user}.txt"))
@@ -108,6 +113,9 @@ async def main(args):
         # A server that ends the connection after that many failed logins
         # (OpenSSH's MaxAuthTries).
         extra["max_auth_tries"] = args.max_auth_tries
+    if args.kex:
+        # A server that offers only this key exchange.
+        extra["kex_algs"] = [args.kex]
     if args.login_timeout:
         # A server that gives up on a login left waiting (OpenSSH's
         # LoginGraceTime), quickly.
@@ -131,6 +139,7 @@ async def main(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("root")
+    parser.add_argument("--kex")
     parser.add_argument("--login-timeout", type=float)
     parser.add_argument("--max-auth-tries", type=int)
     parser.add_argument("--plain-rename", action="store_true")
