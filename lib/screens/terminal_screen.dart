@@ -309,10 +309,51 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
   /// Connects again now, if not connected or connecting: as tapping the
   /// session or its host in a list asks. Asked for, so with the whole
   /// series of automatic retries ahead again.
+  ///
+  /// An attempt that has been connecting for a while ([_slowAttempt]) with
+  /// no question waiting for you is given up for a new one: a server that
+  /// stopped answering in the middle of the login.
   void reconnect() {
-    if (_status != _Status.closed) return;
+    if (_status == _Status.connected) return;
+    if (_status == _Status.connecting && (!_slowAttempt || _questionsOpen > 0)) return;
     _retries = 0;
     _connect();
+  }
+
+  /// Questions (password, passphrase, host key…) open or waiting to be
+  /// asked.
+  int _questionsOpen = 0;
+
+  /// How long a login may take, from the server's answer to the shell,
+  /// not counting the time a question waits for you. A connection that
+  /// dies quietly in the middle of it (a network handover, a server
+  /// booting) would otherwise stay "connecting" for many minutes.
+  static const _loginTimeout = Duration(seconds: 30);
+
+  /// After this long connecting, ⟳, Enter or tapping the session start
+  /// again.
+  static const _slowAfter = Duration(seconds: 10);
+  Timer? _loginWatchdog;
+  Timer? _slowTimer;
+  bool _slowAttempt = false;
+
+  void _stopLoginTimers() {
+    _loginWatchdog?.cancel();
+    _loginWatchdog = null;
+    _slowTimer?.cancel();
+    _slowTimer = null;
+    _slowAttempt = false;
+  }
+
+  void _watchLogin(int gen, SSHClient client) {
+    _loginWatchdog?.cancel();
+    _loginWatchdog = Timer(_loginTimeout, () {
+      if (gen != _generation || _status != _Status.connecting) return;
+      // A question is waiting for you: the time is yours.
+      if (_questionsOpen > 0) return _watchLogin(gen, client);
+      _onClosed(gen, 'The server did not finish the login in ${_loginTimeout.inSeconds} s.', error: true);
+      client.close();
+    });
   }
 
   /// Whether the waiting mark on this session was made by a question (and
@@ -340,14 +381,14 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
       // Being shown: opened once it is (see [didUpdateWidget]), after the
       // terminal has the focus to come back to.
       _filesAfterLogin = true;
-      if (_status == _Status.closed) _connect();
+      reconnect();
       return;
     }
     if (_status == _Status.connected) {
       _openFiles(focusTerminal: true);
     } else {
       _filesAfterLogin = true;
-      if (_status == _Status.closed) _connect();
+      reconnect();
     }
   }
 
@@ -562,6 +603,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     _compose.dispose();
     _composeFocus.dispose();
     _generation++;
+    _stopLoginTimers();
     _session?.close();
     _client?.close();
     _controller.dispose();
@@ -574,6 +616,13 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
   Future<void> _connect() async {
     final gen = ++_generation;
     _attempt = h;
+    // An attempt still under way (stuck: see [reconnect]) is given up.
+    _client?.close();
+    _client = null;
+    _stopLoginTimers();
+    _slowTimer = Timer(_slowAfter, () {
+      if (gen == _generation && mounted) setState(() => _slowAttempt = true);
+    });
     // A question still waiting from the attempt before is not asked.
     _dropQuestion();
     _retryTimer?.cancel();
@@ -622,6 +671,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
         keepAliveInterval: const Duration(seconds: 20),
       );
       _client = client;
+      _watchLogin(gen, client);
 
       await client.authenticated;
       _loggedInOnce = true;
@@ -639,13 +689,15 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
       }
       _session = session;
       _retries = 0;
+      _stopLoginTimers();
       setState(() => _status = _Status.connected);
       _report();
       // Not over another session or the host list: it waits until this
       // one is shown.
       if (_filesAfterLogin && widget.active) {
         _filesAfterLogin = false;
-        _openFiles(focusTerminal: true);
+        // Not taking the focus from a menu or dialog open over the terminal.
+        _openFiles(focusTerminal: _onTop);
       } else if (_onTop && !_composeFocus.hasFocus) {
         // The focus, for a hardware keyboard; never the on-screen
         // keyboard, and not while something covers the terminal or the
@@ -674,8 +726,16 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
       }
     } catch (e) {
       client?.close();
-      // Retrying can't fix these, so don't reconnect by ourselves after them.
-      if (e is _Cancelled || e is SSHAuthError || e is SSHHostkeyError || e is SSHKeyDecodeError) {
+      // Retrying can't fix these, so don't reconnect by ourselves after
+      // them. A connection cut in the middle of the login (a network
+      // handover, a server still booting) is worth retrying, unless the
+      // server gave up while a question was waiting for you.
+      final abort = e is SSHAuthAbortError;
+      if (e is _Cancelled ||
+          (e is SSHAuthError && !abort) ||
+          (abort && _questionsOpen > 0) ||
+          e is SSHHostkeyError ||
+          e is SSHKeyDecodeError) {
         _loggedInOnce = false;
       }
       _onClosed(gen, _describe(e), error: true);
@@ -684,9 +744,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
 
   void _onClosed(int gen, String message, {bool error = false}) {
     if (gen != _generation || _status == _Status.closed) return;
-    // Files asked for a login that failed: not to pop up over the terminal
-    // after some later one.
-    if (_status == _Status.connecting) _filesAfterLogin = false;
+    _stopLoginTimers();
     // A question still waiting is for a connection that is gone.
     _dropQuestion();
     _session = null;
@@ -712,6 +770,9 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
         if (mounted) setState(() {});
       });
     } else {
+      // Files asked for: not to pop up over the terminal after some much
+      // later login.
+      _filesAfterLogin = false;
       _write('\x1b[90mPress Enter or tap ⟳ to reconnect.\x1b[0m\r\n');
     }
     _report();
@@ -726,6 +787,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
   }
 
   void _disconnect() {
+    _stopLoginTimers();
     _dropQuestion();
     _filesAfterLogin = false;
     _userClosed = true;
@@ -862,7 +924,8 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
   // ------------------------------------------------------------------ input
 
   void _onInput(String data) {
-    if (_status == _Status.closed) {
+    if (_status != _Status.connected) {
+      // Disconnected, or connecting for a while: Enter starts again.
       if (data.contains('\r')) reconnect();
       return;
     }
@@ -1028,6 +1091,19 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     String? message,
     bool obscure = true,
   }) async {
+    _questionsOpen++;
+    try {
+      return await _askTextNow(title: title, message: message, obscure: obscure);
+    } finally {
+      _questionsOpen--;
+    }
+  }
+
+  Future<String?> _askTextNow({
+    required String title,
+    String? message,
+    required bool obscure,
+  }) async {
     if (!await _untilShown()) return null;
     final controller = TextEditingController();
     return showDialog<String>(
@@ -1066,6 +1142,19 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
   }
 
   Future<_KeyChoice> _hostKeyDialog({
+    required bool changed,
+    required String type,
+    required String fingerprint,
+  }) async {
+    _questionsOpen++;
+    try {
+      return await _hostKeyDialogNow(changed: changed, type: type, fingerprint: fingerprint);
+    } finally {
+      _questionsOpen--;
+    }
+  }
+
+  Future<_KeyChoice> _hostKeyDialogNow({
     required bool changed,
     required String type,
     required String fingerprint,
@@ -1346,7 +1435,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
                   );
                 },
               ),
-            if (_status == _Status.closed)
+            if (_status == _Status.closed || (_status == _Status.connecting && _slowAttempt && _questionsOpen == 0))
               IconButton(
                 tooltip: 'Reconnect',
                 icon: const Icon(Icons.refresh),

@@ -663,6 +663,153 @@ void main() {
     await closeHome(tester, sessions);
   }, skip: python == null);
 
+  /// A TCP proxy in front of the test server: [mode] 'ok', 'reset' (accept
+  /// then close: dies in the SSH handshake), 'hole' (accept, never answer),
+  /// 'down' (no listener: connection refused).
+  Future<({int port, void Function() drop, Future<void> Function(String) mode})> proxy(WidgetTester tester) async {
+    final r = (await tester.runAsync(() async {
+      ServerSocket? server = await ServerSocket.bind('127.0.0.1', 0);
+      final port0 = server.port;
+      final open = <Socket>[];
+      var m = 'ok';
+      void serve(ServerSocket srv) => srv.listen((c) async {
+            if (m == 'reset') {
+              c.destroy();
+              return;
+            }
+            // A proxy for a network that breaks: errors on its own
+            // sockets (a reset peer) are what it is for.
+            c.done.ignore();
+            if (m == 'hole') {
+              open.add(c);
+              c.listen((_) {}, onError: (_) {});
+              return;
+            }
+            try {
+              final up = await Socket.connect('127.0.0.1', port);
+              up.done.ignore();
+              open..add(c)..add(up);
+              c.listen(up.add, onDone: () => up.destroy(), onError: (_) => up.destroy());
+              up.listen(c.add, onDone: () => c.destroy(), onError: (_) => c.destroy());
+            } catch (_) {
+              c.destroy();
+            }
+          }, onError: (_) {});
+      serve(server);
+      return (
+        port: port0,
+        drop: () {
+          for (final s in open) {
+            s.destroy();
+          }
+          open.clear();
+        },
+        mode: (String v) async {
+          m = v;
+          if (v == 'down') {
+            await server?.close();
+            server = null;
+          } else if (server == null) {
+            server = await ServerSocket.bind('127.0.0.1', port0);
+            serve(server!);
+          }
+        },
+      );
+    }))!;
+    addTearDown(() => tester.runAsync(() => r.mode('down')));
+    final line = storage['known_hosts_v1']!.trim().split('\n').first;
+    final key = line.substring(line.indexOf(' ') + 1);
+    storage['known_hosts_v1'] = '${storage['known_hosts_v1']}${SSHKnownHosts.hostName('127.0.0.1', port: r.port)} $key\n';
+    return r;
+  }
+
+  /// Waits for [done] while the app's timers run: a second of the test's
+  /// clock, and some real time for the server, per step.
+  Future<void> overTime(WidgetTester tester, bool Function() done, {int seconds = 60}) async {
+    for (var i = 0; i < seconds && !done(); i++) {
+      await tester.pump(const Duration(seconds: 1));
+      await settle(tester, rounds: 1);
+    }
+  }
+
+  Future<OpenSession> throughProxy(WidgetTester tester, Sessions sessions, int port) async {
+    final s = sessions.open(Host(id: 'h-px', hostname: '127.0.0.1', port: port, username: 'shell', password: 'pw'));
+    await until(tester, () => s.status == SessionStatus.connected);
+    expect(s.status, SessionStatus.connected);
+    await settle(tester);
+    return s;
+  }
+
+  testWidgets('a reconnect cut off in the middle of the login keeps retrying', (tester) async {
+    final p = await proxy(tester);
+    final sessions = await home(tester);
+    final s = await throughProxy(tester, sessions, p.port);
+    // The network drops; the next attempts get through to the server but
+    // are cut during the handshake (a handover, a server booting).
+    await tester.runAsync(() => p.mode('reset'));
+    p.drop();
+    await overTime(tester, () => s.status == SessionStatus.connecting, seconds: 10);
+    await overTime(tester, () => s.status != SessionStatus.connecting, seconds: 10);
+    expect(s.status, SessionStatus.reconnecting, reason: 'still retrying after a cut handshake');
+    await tester.runAsync(() => p.mode('ok'));
+    await overTime(tester, () => s.status == SessionStatus.connected);
+    expect(s.status, SessionStatus.connected);
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('a login that never answers is given up and retried; Enter starts again sooner', (tester) async {
+    final p = await proxy(tester);
+    final sessions = await home(tester);
+    final s = await throughProxy(tester, sessions, p.port);
+    await tester.runAsync(() => p.mode('hole')); // the server never answers
+    p.drop();
+    await overTime(tester, () => s.status == SessionStatus.connecting, seconds: 10);
+    expect(s.status, SessionStatus.connecting);
+    // After a while, Enter (or ⟳, or tapping the session) starts again.
+    await tester.pump(const Duration(seconds: 11));
+    await settle(tester, rounds: 1);
+    expect(find.byTooltip('Reconnect'), findsOneWidget, reason: 'a way to start again');
+    await tester.runAsync(() => p.mode('ok'));
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await overTime(tester, () => s.status == SessionStatus.connected, seconds: 10);
+    expect(s.status, SessionStatus.connected, reason: 'Enter gave up the stuck attempt');
+
+    // Left alone, a login that never answers is given up after 30 s, and
+    // retried.
+    await tester.runAsync(() => p.mode('hole'));
+    p.drop();
+    await overTime(tester, () => s.status == SessionStatus.connecting, seconds: 10);
+    await overTime(tester, () => s.status != SessionStatus.connecting, seconds: 40);
+    expect(s.status, SessionStatus.reconnecting, reason: 'given up after the login timeout, and retrying');
+    await tester.runAsync(() => p.mode('ok'));
+    await overTime(tester, () => s.status == SessionStatus.connected);
+    expect(s.status, SessionStatus.connected);
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('Files asked for while reconnecting open after the retry that logs in', (tester) async {
+    final p = await proxy(tester);
+    final sessions = await home(tester);
+    final s = await throughProxy(tester, sessions, p.port);
+    sessions.showList();
+    await tester.pumpAndSettle();
+    await tester.runAsync(() => p.mode('down'));
+    p.drop();
+    await overTime(tester, () => s.status == SessionStatus.reconnecting, seconds: 10);
+    expect(s.status, SessionStatus.reconnecting);
+    s.show();
+    stateOf(s).openFiles(); // as Files from the list does; this attempt fails
+    await tester.pump();
+    await overTime(tester, () => s.status == SessionStatus.reconnecting, seconds: 10);
+    await tester.runAsync(() => p.mode('ok'));
+    await overTime(tester, () => s.status == SessionStatus.connected);
+    expect(s.status, SessionStatus.connected);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.byType(SftpScreen), findsOneWidget, reason: 'the retry that logged in opens them');
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
   testWidgets("a file transfer keeps the screen on when another session lets it go", (tester) async {
     final fake = FakeWakelock();
     final real = wakelockPlusPlatformInstance;
