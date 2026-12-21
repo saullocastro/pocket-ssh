@@ -7,6 +7,7 @@ Newest first. Each `## X.Y.Z (date)` section becomes the notes of the GitHub Rel
 - **The keyboard opens only when you ask for it.** Tap the keyboard button in the top bar to show it, and again to hide it; the button is lit while the keyboard is up. Tapping, long-pressing, selecting or scrolling the terminal, the keys row, connecting and reconnecting never bring it up any more. If you close it with the back gesture, the button follows. Tapping into the compose bar still opens it, and a Bluetooth keyboard types into the terminal while the on-screen one is hidden.
   - While you write in the compose bar, you can scroll the terminal to re-read the agent's answer without losing the keyboard.
 - **Scrolling in zellij, tmux and vim works, at the speed of your finger.** In a program that has the mouse on, a swipe is sent as mouse-wheel scrolling. Before, it often did nothing: once the shell had some scrollback, the swipe got stuck on the terminal's own (empty) scrollback, and when it did get through it was sent as Shift+wheel, which tmux ignores. Now one wheel step goes out per three lines of finger travel, so the text follows the finger instead of racing ahead, and a fling keeps going.
+  - Scrolling keeps working after the phone switches between light and dark mode (many do so by themselves at sunset) or the display size changes. Before, swipes stopped reaching the program until the keyboard was toggled: a bug in the terminal library, fixed in the copy of it the app now carries.
   - Touching the screen to stop a fling, or the start of a swipe, is no longer sent as a click (which in zellij could select text or switch panes). A real tap still is: tap a zellij pane or tab to focus it.
   - Programs without the mouse (less, vim by default, tmux with `mouse off`) get no arrow keys from a swipe, as before: in tmux or screen those would reach the shell or the agent and change what's on its prompt line. The first such swipe tells you to use PgUp and PgDn, or to turn the mouse on (tmux: `set -g mouse on`).
 - **Wide output:**
@@ -20,7 +21,7 @@ Newest first. Each `## X.Y.Z (date)` section becomes the notes of the GitHub Rel
   - Messages in the terminal appear above the keys row instead of covering it.
   - Empty screens (no hosts, no trusted keys, an empty folder, no connection to the files) say what to do next; with no hosts yet, *Add host* and *Quick connect* are right there.
 - Mouse clicks are reported on the right row in programs that use the oldest mouse encoding, and wide terminals report clicks past column 95 correctly there.
-- A tap while you're scrolled back through the output is a plain tap, not a click on the program's top row. A Bluetooth mouse's wheel scrolls the zellij pane under its pointer, not the one a finger last touched.
+- A tap while you're scrolled back through the output is a plain tap, not a click on the program's top row. A Bluetooth mouse's wheel is reported at the cell under its pointer, so zellij scrolls the pane you point at.
 
 ## 1.4.0 (2026-12-20)
 

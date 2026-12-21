@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:pocket_ssh/models/host.dart';
 import 'package:pocket_ssh/screens/terminal_screen.dart';
+import 'package:pocket_ssh/theme.dart';
 import 'package:pocket_ssh/widgets/touch_terminal.dart';
 import 'package:xterm/xterm.dart';
 
@@ -133,13 +134,19 @@ void main() {
 
   bool terminalFocused() => FocusManager.instance.primaryFocus?.debugLabel == 'terminal';
 
-  /// Opens the terminal on a phone-sized screen and waits for the login.
-  Future<Host> open(WidgetTester tester, String user) async {
+  /// Opens the terminal on a phone-sized screen and waits for the login;
+  /// [themed]: with the app's light and dark themes, as the app has them.
+  Future<Host> open(WidgetTester tester, String user, {bool themed = false}) async {
     tester.view.physicalSize = const Size(1080, 2400);
     tester.view.devicePixelRatio = 2.625;
     addTearDown(tester.view.reset);
     final host = Host(id: 'h-$user', hostname: '127.0.0.1', port: port, username: user, password: 'pw');
-    await tester.pumpWidget(MaterialApp(home: TerminalScreen(host: host)));
+    final screen = TerminalScreen(host: host);
+    await tester.pumpWidget(
+      themed
+          ? MaterialApp(theme: appTheme(Brightness.light), darkTheme: appTheme(Brightness.dark), home: screen)
+          : MaterialApp(home: screen),
+    );
     for (var i = 0; i < 100 && find.text(host.address).evaluate().isEmpty; i++) {
       await settle(tester, rounds: 1);
     }
@@ -375,6 +382,34 @@ void main() {
     await settle(tester);
     expect(sizes['mouse']!.last.$1, 160);
     await expectWheel('making the terminal wider');
+    await close(tester);
+  }, skip: python == null);
+
+  testWidgets('swipes still scroll the program after a dark-mode switch or a new pixel ratio', (tester) async {
+    await open(tester, 'mouse', themed: true);
+    addTearDown(tester.platformDispatcher.clearPlatformBrightnessTestValue);
+
+    Future<void> expectWheel(String after) async {
+      input.clear();
+      await slowSwipe(tester, tester.getCenter(terminal()), const Offset(0, -300));
+      await settle(tester);
+      expect(wheel.allMatches(sent('mouse')), isNotEmpty, reason: 'wheel events after $after');
+    }
+
+    // Each gives xterm's scroll view a new scroll position (the theme and
+    // the pixel ratio are things a Scrollable depends on); its listener must
+    // follow, or swipes stop reaching zellij for good.
+    await expectWheel('opening');
+    tester.platformDispatcher.platformBrightnessTestValue = Brightness.dark;
+    await tester.pumpAndSettle();
+    await expectWheel('switching to dark mode');
+    tester.platformDispatcher.platformBrightnessTestValue = Brightness.light;
+    await tester.pumpAndSettle();
+    await expectWheel('switching back to light mode');
+    tester.view.devicePixelRatio = 3.0;
+    await tester.pumpAndSettle();
+    await settle(tester);
+    await expectWheel('a new pixel ratio');
     await close(tester);
   }, skip: python == null);
 
