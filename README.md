@@ -16,6 +16,7 @@ One Flutter codebase, no ads, no accounts, no tracking: everything stays on your
   - In zellij, tmux or vim with the mouse on, a swipe scrolls the program at the speed of your finger, and a tap clicks (focus a zellij pane or tab).
   - Pinch to zoom the text. For wide output (tables, logs, panes side by side), make the terminal wider than the screen and pan sideways.
 - **Extra keys row**: Esc, Tab, sticky **Ctrl** and **Alt**, arrows, PgUp, PgDn and Del that repeat when held, Home, End, F1–F12 and common symbols.
+- **Several connections open at once**: Back from a terminal goes to the host list and leaves the session open. Open sessions are listed at the top; a button in the terminal switches between them, and marks the one whose program rang the bell (an agent waiting for you).
 - **Built for long-running sessions in zellij, tmux or screen**:
   - A per-host **startup command** with one-tap presets, so every login lands back in your session (`zellij attach --create main`).
   - **Automatic reconnection** when the network drops and when you return to the app, which then re-attaches through the startup command.
@@ -79,6 +80,7 @@ Tests: `flutter test`. The SFTP tests also run against a local SSH server when `
    - Pinch with two fingers to make the text bigger or smaller.
    - For wide output, choose **⋮ → Terminal width** and pick, say, 120 columns: the terminal gets wider than the screen and you swipe sideways to pan.
    - Long-press to select text, then use the **⋮** menu to copy or paste.
+   - Tap ← to go back to the host list: the session stays open, listed under *Open sessions*. Connect to another host, then switch between the sessions with the sessions button at the top of the terminal. **⋮ → Close session** (or ✕ in the list) ends one.
 
 ### With zellij and Claude agents
 
@@ -93,15 +95,12 @@ The use this app was designed around is checking in on Claude agents running in 
 - **Use zellij keys:** tap **Ctrl** and then a letter, for example **Ctrl** then **p** for pane mode or **Ctrl** then **t** for tab mode. Tap **Alt** and then an arrow to move between panes, or tap a pane to focus it. Swiping the terminal scrolls the zellij pane under your finger through its scrollback.
 - **Panes side by side:** choose **⋮ → Terminal width → 160 columns**, and zellij lays out two 80-column panes; swipe sideways to look from one to the other. Or pinch the text smaller.
 - **With tmux instead of zellij:** turn its mouse on (`set -g mouse on` in `~/.tmux.conf`) so that swiping scrolls. Without it, swipes do nothing in tmux; use **PgUp** and **PgDn** (Ctrl+b then PgUp enters tmux's scrollback).
+- **Several machines:** connect to each from the list; ← goes back to the list without closing anything. When an agent on another machine rings the bell, the phone vibrates and the sessions button lights up; tap it to switch.
 - **Watch an agent work:** turn on *Keep screen on* for the host, or in the ⋮ menu of the terminal, so the phone doesn't lock while you read along.
 - **Hand files to an agent:** in the terminal's ⋮ menu choose *Files (SFTP)*, open the folder, tap **Upload**, then **Copy path** in the snackbar and paste it into your message. To fetch a result, tap the file and choose *Download to phone* (Android) or *Save or share…* (iPhone).
 - **Get notified:** to make your phone vibrate when an agent needs you, set Claude Code's notifications to the terminal bell. Run `/config` and set the notification channel to `terminal_bell`.
 
 **Note:** iOS pauses apps in the background, so the connection usually drops a little after you switch away. When you come back, the app reconnects by itself (with *Reconnect automatically* on), or press Enter. To keep your work running, use zellij, tmux or screen on the server.
-
-## Roadmap
-
-- Several connections open at the same time.
 
 ## Publishing (optional)
 
@@ -119,6 +118,8 @@ lib/
   models/host.dart              saved host profile and quick-connect parsing
   services/store.dart           secure storage of hosts and trusted host keys
   services/keys.dart            Ed25519 key generation and public-key export
+  services/sessions.dart        the sessions open at the same time
+  screens/home_screen.dart      host list and open sessions, kept alive together
   screens/host_list_screen.dart host list, quick connect
   screens/host_edit_screen.dart add/edit host, key tools
   screens/terminal_screen.dart  SSH connection, host-key checks, terminal

@@ -380,8 +380,13 @@ class _SftpScreenState extends State<SftpScreen> {
     _progressTimer = Timer.periodic(const Duration(milliseconds: 250), (_) {
       if (mounted) setState(() {});
     });
-    WakelockPlus.enable().catchError((Object _) {});
-    widget.onTransferStart?.call();
+    // The terminal behind it holds the screen on (it weighs every session);
+    // on its own, the screen does.
+    if (widget.onTransferStart != null) {
+      widget.onTransferStart!();
+    } else {
+      WakelockPlus.enable().catchError((Object _) {});
+    }
     final result = body();
     _running = result.then((_) {}, onError: (Object _) {});
     try {

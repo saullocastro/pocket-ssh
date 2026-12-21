@@ -23,13 +23,14 @@ class Store {
         value: jsonEncode(hosts.map((h) => h.toJson()).toList()),
       );
 
-  /// Saves one changed host in place (matched by id). Does nothing for a
+  /// Changes the saved copy of host [id] with [change], read afresh, so
+  /// that edits made to it elsewhere since are kept. Does nothing for a
   /// host that isn't saved, such as a quick connection.
-  static Future<void> updateHost(Host host) async {
+  static Future<void> changeHost(String id, void Function(Host saved) change) async {
     final hosts = await loadHosts();
-    final i = hosts.indexWhere((h) => h.id == host.id);
+    final i = hosts.indexWhere((h) => h.id == id);
     if (i < 0) return;
-    hosts[i] = host.copy();
+    change(hosts[i]);
     await saveHosts(hosts);
   }
 

@@ -7,6 +7,7 @@
 <li>A startup command per host, with one-tap presets, so every login lands back in the same session (for example <i>zellij attach --create main</i>).</li>
 <li>Automatic reconnection when the network drops or the app comes back from the background.</li>
 <li>Keep the screen on while you watch a session, per host.</li>
+<li>Several connections open at once: going back to the host list leaves a session open, and a button switches between them. A session whose program rang the bell is marked.</li>
 </ul>
 
 <p><b>Comfortable typing</b></p>

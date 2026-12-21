@@ -2,6 +2,21 @@
 
 Newest first. Each `## X.Y.Z (date)` section becomes the notes of the GitHub Release for `vX.Y.Z`.
 
+## 1.6.0 (2026-12-21)
+
+- **Several connections open at once.** Back from a terminal now goes to the host list and leaves the session open: connected, and reconnecting by itself as before. Open another host from the list. The open sessions are listed at the top, with how each connection is doing: tap one to go back to it (tapping a host whose session is open does the same). A session that is disconnected connects again when you go to it this way, or from the sessions button. Once two are open, the sessions button in the terminal's top bar switches between them. Close a session with ✕ in the list, or *Close session* in the ⋮ menu.
+  - A session in the background keeps running. When its program rings the bell (an agent waiting for you), the phone vibrates and the session is marked *waiting for you* in the list and on the sessions button.
+  - Typing, the keyboard and messages belong to the session on screen. A session in the background isn't resized when the keyboard opens over another, so zellij doesn't redraw it over the network for nothing.
+  - A session in the background that needs an answer (a password, or a changed host key, when it reconnects) is marked *waiting for you* and asks when you open it, so it never takes over the session you're typing in. If the server gives up on the login meanwhile, the question is dropped. *Files* asked for from the list while a session is still logging in open when you go to it, not over what you are doing.
+  - *Keep screen on* stays per host: the screen stays on while any open session wants it, or a file transfer is running in one.
+  - Editing a host whose session is open applies to that session from its next connection (a new startup command, for example). A connection under way finishes with the settings it started with.
+  - Back from the host list with sessions open asks before closing them. To keep them open, switch apps with Home instead.
+- **Reconnecting on a flaky network:**
+  - A reconnect attempt cut off in the middle of the login (switching between Wi-Fi and mobile data, a server still booting) no longer ends the automatic reconnects: they go on. A server that closes the connection on purpose after too many failed logins is not retried (that would only fail again), and its reason is shown.
+  - A login the server never finishes is given up after 30 s (and a session it never opens after the login, 60 s more) and retried, instead of staying *connecting…* for many minutes. Time spent answering a question (a password, a host key) doesn't count: the server gets the whole 30 s again once you've answered. A host key you turn down is never retried by itself.
+  - While an attempt has been connecting for more than 10 s, Enter, ⟳ or tapping the session starts a new one. Enter, ⟳, tapping the session and *Files* from the list all start a new series of automatic retries.
+- In zellij, the first swipe after zellij was left and re-entered in the middle of a swipe no longer scrolls the wrong way.
+
 ## 1.5.0 (2026-12-21)
 
 - **The keyboard opens only when you ask for it.** Tap the keyboard button in the top bar to show it, and again to hide it; the button is lit while the keyboard is up. Tapping, long-pressing, selecting or scrolling the terminal, the keys row, connecting and reconnecting never bring it up any more. If you close it with the back gesture, the button follows. Tapping into the compose bar still opens it, and a Bluetooth keyboard types into the terminal while the on-screen one is hidden.

@@ -8,9 +8,15 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:pocket_ssh/models/host.dart';
+import 'package:pocket_ssh/screens/home_screen.dart';
+import 'package:pocket_ssh/screens/sftp_screen.dart';
 import 'package:pocket_ssh/screens/terminal_screen.dart';
+import 'package:pocket_ssh/services/sessions.dart';
+import 'package:pocket_ssh/services/store.dart';
 import 'package:pocket_ssh/theme.dart';
 import 'package:pocket_ssh/widgets/touch_terminal.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
+import 'package:wakelock_plus_platform_interface/wakelock_plus_platform_interface.dart';
 import 'package:xterm/xterm.dart';
 
 /// What the screens below show: a shell with a long scrollback, a program
@@ -29,6 +35,21 @@ final wheel = RegExp(r'\x1b\[<(64|65);\d+;\d+M');
 /// A left-button press or release (SGR).
 final press = RegExp(r'\x1b\[<0;\d+;\d+M');
 final release = RegExp(r'\x1b\[<0;\d+;\d+m');
+
+/// Records what the app asks of the platform's keep-screen-on flag.
+class FakeWakelock extends WakelockPlusPlatformInterface {
+  bool on = false;
+  final calls = <bool>[];
+
+  @override
+  Future<void> toggle({required bool enable}) async {
+    on = enable;
+    calls.add(enable);
+  }
+
+  @override
+  Future<bool> get enabled async => on;
+}
 
 /// The terminal screen against a local SSH server; runs when
 /// POCKET_SSH_TEST_PYTHON names a Python that has asyncssh.
@@ -176,6 +197,802 @@ void main() {
     await g.up();
     await tester.pumpAndSettle();
   }
+
+  // ------------------------------------------------------- several sessions
+
+  /// The app's home (host list and sessions) on a phone-sized screen.
+  Future<Sessions> home(WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1080, 2400);
+    tester.view.devicePixelRatio = 2.625;
+    addTearDown(tester.view.reset);
+    final sessions = Sessions();
+    await tester.pumpWidget(MaterialApp(home: HomeScreen(sessions: sessions)));
+    await settle(tester, rounds: 2);
+    return sessions;
+  }
+
+  Host hostFor(String user, {bool keepScreenOn = false}) =>
+      Host(id: 'h-$user', hostname: '127.0.0.1', port: port, username: user, password: 'pw', keepScreenOn: keepScreenOn);
+
+  /// Opens a session to [user] and waits for the login.
+  Future<OpenSession> openSession(WidgetTester tester, Sessions sessions, String user, {bool keepScreenOn = false}) async {
+    final s = sessions.open(hostFor(user, keepScreenOn: keepScreenOn));
+    for (var i = 0; i < 100 && s.status != SessionStatus.connected; i++) {
+      await settle(tester, rounds: 1);
+    }
+    expect(s.status, SessionStatus.connected, reason: '$user logged in');
+    await settle(tester);
+    return s;
+  }
+
+  /// The terminal of [session], on screen or not.
+  Terminal terminalOf(OpenSession session) => (session.key.currentState! as TerminalScreenState).terminal;
+
+  Future<void> closeHome(WidgetTester tester, Sessions sessions) async {
+    sessions.closeAll();
+    await tester.pumpAndSettle();
+    await settle(tester, rounds: 3);
+    await tester.pumpWidget(const SizedBox());
+  }
+
+  testWidgets('several sessions stay open; each gets only its own typing; Back goes to the list', (tester) async {
+    await Store.saveHosts([hostFor('shell')]);
+    final sessions = await home(tester);
+    final a = await openSession(tester, sessions, 'shell');
+
+    // Back: to the list, the session still open there.
+    await tester.tap(find.byTooltip('Hosts and sessions').hitTestable());
+    await tester.pumpAndSettle();
+    expect(sessions.current, isNull);
+    expect(find.text('Open sessions'), findsOneWidget);
+    expect(a.status, SessionStatus.connected);
+
+    // Tapping the host again goes back to its session, not a second one.
+    await tester.tap(find.textContaining('· open').hitTestable());
+    await tester.pumpAndSettle();
+    expect(sessions.length, 1);
+    expect(sessions.current, a);
+    sessions.showList();
+    await tester.pumpAndSettle();
+
+    final b = await openSession(tester, sessions, 'wide');
+    expect(sessions.current, b);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyX);
+    await settle(tester);
+    expect(sent('wide'), 'x');
+    expect(sent('shell'), isNot(contains('x')), reason: 'typing goes to the session on screen only');
+
+    // The switcher (on screen once two are open) goes back to the first,
+    // without reopening the keyboard of the one left on the way.
+    await tester.tap(find.byTooltip('Show keyboard').hitTestable());
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Sessions').hitTestable());
+    await tester.pumpAndSettle();
+    tester.testTextInput.log.clear();
+    await tester.tap(find.descendant(of: find.byType(BottomSheet), matching: find.text(a.title)));
+    await tester.pumpAndSettle();
+    expect(sessions.current, a);
+    expect(keyboardCalls(tester), isNot(contains('TextInput.show')), reason: 'no keyboard flicker on switching');
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyY);
+    await settle(tester);
+    expect(sent('shell'), contains('y'));
+    expect(sent('wide'), 'x', reason: 'nothing more for the session in the background');
+    expect(b.status, SessionStatus.connected, reason: 'still connected in the background');
+
+    // The bell in the background marks that session, until it is shown.
+    terminalOf(b).write('\x07');
+    await tester.pump();
+    expect(b.attention, isTrue);
+    expect(find.byTooltip('Sessions (one is waiting for you)').hitTestable(), findsOneWidget);
+    terminalOf(a).write('\x07');
+    await tester.pump();
+    expect(a.attention, isFalse, reason: 'the session on screen is being looked at');
+    b.show();
+    await tester.pumpAndSettle();
+    expect(b.attention, isFalse);
+
+    // Close session, from the menu.
+    await tester.tap(find.byTooltip('More').hitTestable());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Close session'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Close'));
+    await tester.pumpAndSettle();
+    expect(sessions.all, [a]);
+    expect(sessions.current, isNull, reason: 'back to the list');
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('a session in the background is not resized when the keyboard opens over another', (tester) async {
+    // A phone with a system bar at the bottom (a 3-button bar, or an
+    // iPhone's home indicator), which the keyboard covers when it opens.
+    const bar = FakeViewPadding(bottom: 144);
+    tester.view.viewPadding = bar;
+    tester.view.padding = bar;
+    addTearDown(tester.view.resetViewPadding);
+    addTearDown(tester.view.resetPadding);
+    final sessions = await home(tester);
+    await openSession(tester, sessions, 'shell');
+    await openSession(tester, sessions, 'wide');
+    final shell = sizes['shell']!.length;
+    final wide = sizes['wide']!.last;
+
+    // As the system reports it: the bar's padding goes under the keyboard.
+    tester.view.viewInsets = const FakeViewPadding(bottom: 900);
+    tester.view.padding = FakeViewPadding.zero;
+    addTearDown(tester.view.resetViewInsets);
+    await tester.pumpAndSettle();
+    await settle(tester);
+    expect(sizes['wide']!.last.$2, lessThan(wide.$2), reason: 'the session on screen makes room for the keyboard');
+    expect(sizes['shell']!.length, shell, reason: 'the one in the background keeps its size');
+
+    tester.view.resetViewInsets();
+    tester.view.padding = bar;
+    await tester.pumpAndSettle();
+    await settle(tester);
+    expect(sizes['wide']!.last, wide, reason: 'back to its size when the keyboard closes');
+    expect(sizes['shell']!.length, shell, reason: 'and the one in the background was never resized');
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('Back from a session goes to the list; from the list, it asks before closing them', (tester) async {
+    final sessions = await home(tester);
+    final a = await openSession(tester, sessions, 'shell');
+    await tester.binding.handlePopRoute(); // the system's Back
+    await tester.pumpAndSettle();
+    expect(sessions.current, isNull);
+    expect(sessions.all, [a]);
+    expect(a.status, SessionStatus.connected);
+    expect(find.text('Close the open sessions?'), findsNothing);
+
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('Close the open sessions?'), findsOneWidget);
+    await tester.tap(find.text('Stay'));
+    await tester.pumpAndSettle();
+    expect(sessions.length, 1);
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  TerminalScreenState stateOf(OpenSession s) => s.key.currentState! as TerminalScreenState;
+
+  testWidgets('an edit in the host list reaches its open session; Keep screen on keeps the edit', (tester) async {
+    await Store.saveHosts([hostFor('shell')]);
+    final sessions = await home(tester);
+    await tester.tap(find.text('shell@127.0.0.1').hitTestable()); // from the list
+    for (var i = 0; i < 100 && (sessions.isEmpty || sessions.all.single.status != SessionStatus.connected); i++) {
+      await settle(tester, rounds: 1);
+    }
+    final a = sessions.all.single;
+    expect(a.status, SessionStatus.connected);
+    await settle(tester);
+
+    sessions.showList();
+    await tester.pumpAndSettle();
+    await tester.longPress(find.textContaining('· open').hitTestable());
+    await tester.pumpAndSettle();
+    await tester.enterText(find.widgetWithText(TextField, 'Startup command (optional)'), 'echo back-in-zellij');
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    await settle(tester, rounds: 3);
+    expect(a.host.startupCommand, 'echo back-in-zellij');
+    expect(stateOf(a).widget.host.startupCommand, 'echo back-in-zellij');
+
+    // Keep screen on, toggled in the session, must not undo the edit.
+    a.show();
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('More').hitTestable());
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(CheckedPopupMenuItem<String>, 'Keep screen on').hitTestable());
+    await tester.pumpAndSettle();
+    await settle(tester, rounds: 3);
+    final saved = (await tester.runAsync(Store.loadHosts))!.single;
+    expect(saved.startupCommand, 'echo back-in-zellij');
+    expect(saved.keepScreenOn, isTrue);
+
+    // The next connection runs the new startup command.
+    stateOf(a).disconnect();
+    await tester.pump();
+    input.clear();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter); // reconnect
+    for (var i = 0; i < 100 && a.status != SessionStatus.connected; i++) {
+      await settle(tester, rounds: 1);
+    }
+    await settle(tester);
+    expect(sent('shell'), contains('echo back-in-zellij\r'));
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('a session in the background that needs a password waits until it is opened', (tester) async {
+    final sessions = await home(tester);
+    final a = await openSession(tester, sessions, 'shell');
+    final b = sessions.open(Host(id: 'h-wide', hostname: '127.0.0.1', port: port, username: 'wide'));
+    a.show(); // b connects in the background
+    for (var i = 0; i < 100 && !b.attention; i++) {
+      await settle(tester, rounds: 1);
+    }
+    expect(b.attention, isTrue, reason: 'marked as waiting for you');
+    expect(find.text('Password'), findsNothing, reason: 'not asked over the session on screen');
+    expect(sessions.current, a);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyQ);
+    await settle(tester);
+    expect(sent('shell'), contains('q'), reason: 'typing still goes to the session on screen');
+
+    b.show();
+    await tester.pumpAndSettle();
+    expect(find.text('Password'), findsOneWidget);
+    await tester.enterText(find.descendant(of: find.byType(AlertDialog), matching: find.byType(TextField)), 'pw');
+    await tester.tap(find.text('OK'));
+    for (var i = 0; i < 100 && b.status != SessionStatus.connected; i++) {
+      await settle(tester, rounds: 1);
+    }
+    expect(b.status, SessionStatus.connected);
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  /// Another test server, started with [args]; its host key is trusted if
+  /// [trust]. Its port.
+  Future<int> extraServer(WidgetTester tester, List<String> args, {bool trust = false}) async {
+    final r = (await tester.runAsync(() async {
+      final p = await Process.start(python!, ['test/fixtures/sftp_server.py', dir.path, '--screens', dir.path, ...args]);
+      final port = Completer<int>();
+      var key = '';
+      p.stdout.transform(utf8.decoder).transform(const LineSplitter()).listen((l) {
+        if (l.startsWith('HOSTKEY ')) key = l.substring(8);
+        if (l.startsWith('PORT ') && !port.isCompleted) port.complete(int.parse(l.split(' ')[1]));
+      });
+      return (p, await port.future.timeout(const Duration(seconds: 20)), () => key);
+    }))!;
+    addTearDown(() => r.$1.kill());
+    if (trust) {
+      storage['known_hosts_v1'] = '${storage['known_hosts_v1']}${SSHKnownHosts.hostName('127.0.0.1', port: r.$2)} ${r.$3()}\n';
+    }
+    return r.$2;
+  }
+
+  /// A second server, which gives up on a login after 2 s, as OpenSSH does
+  /// after its LoginGraceTime (2 minutes by default). Its host key is new,
+  /// so a session to it waits on the New server question. Its port.
+  Future<int> strictServer(WidgetTester tester) => extraServer(tester, ['--login-timeout', '2']);
+
+  Finder dialogField() => find.descendant(of: find.byType(AlertDialog), matching: find.byType(TextField));
+
+  /// What [s]'s terminal shows, a line wrapped at the edge joined back up.
+  String screenText(OpenSession s) {
+    final b = terminalOf(s).buffer;
+    final out = StringBuffer();
+    for (var i = 0; i < b.lines.length; i++) {
+      final line = b.lines[i].toString();
+      if (i > 0 && !b.lines[i].isWrapped) out.write('\n');
+      // A line that goes on in the next keeps its spaces up to the edge.
+      final goesOn = i + 1 < b.lines.length && b.lines[i + 1].isWrapped;
+      out.write(goesOn ? line : line.trimRight());
+    }
+    return out.toString();
+  }
+
+  Future<void> until(WidgetTester tester, bool Function() done) async {
+    for (var i = 0; i < 150 && !done(); i++) {
+      await settle(tester, rounds: 1);
+    }
+  }
+
+  testWidgets('switching from the sheet while writing in the compose bar does not flash the keyboard', (tester) async {
+    final sessions = await home(tester);
+    final a = await openSession(tester, sessions, 'shell');
+    final b = await openSession(tester, sessions, 'wide');
+    await tester.tap(find.byTooltip('Compose bar').hitTestable());
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Hide keyboard').hitTestable(), findsOneWidget, reason: 'writing in the compose bar');
+
+    await tester.tap(find.byTooltip('Sessions').hitTestable());
+    await tester.pumpAndSettle();
+    tester.testTextInput.log.clear();
+    await tester.tap(find.descendant(of: find.byType(BottomSheet), matching: find.text(a.title)));
+    await tester.pumpAndSettle();
+    expect(sessions.current, a);
+    expect(keyboardCalls(tester), isNot(contains('TextInput.show')), reason: 'no keyboard flash on switching');
+
+    // Back in the first one, its compose bar can be written in again.
+    b.show();
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(TextField).hitTestable());
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Hide keyboard').hitTestable(), findsOneWidget, reason: 'the compose bar takes the keyboard again');
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('a question that waited longer than its connection is not asked', (tester) async {
+    final strict = await strictServer(tester);
+    final sessions = await home(tester);
+    final a = await openSession(tester, sessions, 'shell');
+    final b = sessions.open(Host(id: 'h-strict', hostname: '127.0.0.1', port: strict, username: 'wide', password: 'pw'));
+    a.show();
+    await until(tester, () => b.attention);
+    expect(b.attention, isTrue, reason: 'its host key question waits');
+    await until(tester, () => b.status == SessionStatus.closed);
+    expect(b.status, SessionStatus.closed);
+    expect(b.attention, isFalse, reason: 'nothing waits for you any more');
+    b.show();
+    await tester.pumpAndSettle();
+    expect(find.text('New server'), findsNothing, reason: 'not asked for a connection that is gone');
+    expect(storage['known_hosts_v1'], isNot(contains(SSHKnownHosts.hostName('127.0.0.1', port: strict))));
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('Files asked for from the list open when the session is shown, not over the list', (tester) async {
+    final sessions = await home(tester);
+    final a = sessions.open(hostFor('shell'), openFiles: true);
+    sessions.showList(); // before the login lands
+    await tester.pump();
+    await until(tester, () => a.status == SessionStatus.connected);
+    await settle(tester);
+    expect(find.text('Open sessions'), findsOneWidget);
+    expect(find.text('Open sessions').hitTestable(), findsOneWidget, reason: 'nothing pushed over the list');
+    a.show();
+    await tester.pump(); // shown; the Files page is pushed after this frame
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400)); // the page's way in; not long enough for
+    // the Files screen's own timeouts, which run on the test's clock against a real server
+    expect(find.byType(SftpScreen), findsOneWidget, reason: 'the files open once the session is shown');
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('a host key is saved for the server it came from, even if the host was edited meanwhile', (tester) async {
+    final sessions = await home(tester);
+    final a = await openSession(tester, sessions, 'shell');
+    storage['known_hosts_v1'] = ''; // the next one meets a new server
+    final b = sessions.open(hostFor('wide'));
+    a.show();
+    await until(tester, () => b.attention);
+    expect(b.attention, isTrue, reason: 'its host key question waits');
+    // Meanwhile the host is edited to another port.
+    b.updateHost(b.host.copy(id: b.host.id)..port = 1);
+    b.show();
+    await tester.pumpAndSettle();
+    expect(find.text('New server'), findsOneWidget);
+    await tester.tap(find.text('Trust'));
+    await until(tester, () => b.status == SessionStatus.connected);
+    expect(b.status, SessionStatus.connected);
+    final known = storage['known_hosts_v1']!;
+    expect(known, contains(SSHKnownHosts.hostName('127.0.0.1', port: port)));
+    expect(known, isNot(contains(SSHKnownHosts.hostName('127.0.0.1', port: 1))));
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('tapping a disconnected session, or its host, connects it again', (tester) async {
+    await Store.saveHosts([hostFor('shell')]);
+    final sessions = await home(tester);
+    final a = await openSession(tester, sessions, 'shell');
+    stateOf(a).disconnect();
+    await tester.pump();
+    expect(a.status, SessionStatus.closed);
+    sessions.showList();
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining('· open').hitTestable());
+    await until(tester, () => a.status == SessionStatus.connected);
+    expect(sessions.current, a);
+    expect(a.status, SessionStatus.connected);
+
+    // And so does tapping the session itself, under Open sessions.
+    stateOf(a).disconnect();
+    await tester.pump();
+    sessions.showList();
+    await tester.pumpAndSettle();
+    await tester.tap(find.descendant(of: find.byType(SessionTile), matching: find.text(a.title)).hitTestable());
+    await until(tester, () => a.status == SessionStatus.connected);
+    expect(a.status, SessionStatus.connected);
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('Files opened from the list give the focus back to the terminal when closed', (tester) async {
+    await Store.saveHosts([hostFor('shell')]);
+    final sessions = await home(tester);
+    await tester.tap(find.text('shell@127.0.0.1').hitTestable());
+    await until(tester, () => !sessions.isEmpty && sessions.all.single.status == SessionStatus.connected);
+    final a = sessions.all.single;
+    await settle(tester);
+    await tester.tap(find.byTooltip('Hosts and sessions').hitTestable());
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('More').hitTestable()); // the host's menu
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Files (SFTP)'));
+    await tester.pump();
+    await until(tester, () => find.text('Upload').evaluate().isNotEmpty);
+    expect(find.byType(SftpScreen), findsOneWidget);
+
+    // Closing Files: the list's Add host button must not fly over the
+    // terminal on the way (it stays laid out under the sessions).
+    await tester.pump(const Duration(seconds: 1)); // Files' own button is in
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text('Add host'), findsNothing, reason: 'no button flying over the terminal');
+    await tester.pumpAndSettle();
+    await settle(tester, rounds: 3);
+    expect(sessions.current, a);
+    input.clear();
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyW);
+    await settle(tester);
+    expect(sent('shell'), 'w', reason: 'a hardware keyboard types into the terminal again');
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('Files from the menu give the focus back to the compose bar being written in', (tester) async {
+    final sessions = await home(tester);
+    await openSession(tester, sessions, 'shell');
+    await tester.tap(find.byTooltip('Compose bar').hitTestable());
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Hide keyboard').hitTestable(), findsOneWidget, reason: 'writing in the compose bar');
+    await tester.tap(find.byTooltip('More').hitTestable());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Files (SFTP)'));
+    await tester.pump();
+    await until(tester, () => find.text('Upload').evaluate().isNotEmpty);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(terminalFocused(), isFalse);
+    expect(find.byTooltip('Hide keyboard').hitTestable(), findsOneWidget, reason: 'back in the compose bar, keyboard up');
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets("a session's messages stay with it", (tester) async {
+    final sessions = await home(tester);
+    final a = await openSession(tester, sessions, 'shell');
+    await tester.tap(find.byTooltip('More').hitTestable());
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(CheckedPopupMenuItem<String>, 'Keep screen on').hitTestable());
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.textContaining('The screen stays on').hitTestable(), findsOneWidget);
+    sessions.showList();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.textContaining('The screen stays on').hitTestable(), findsNothing, reason: 'not on the host list');
+    a.show();
+    await tester.pumpAndSettle();
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('Files asked for a login that failed do not open after a later one', (tester) async {
+    final sessions = await home(tester);
+    final good = hostFor('shell');
+    final a = sessions.open(good.copy(id: good.id)..port = 1, openFiles: true); // refused
+    await until(tester, () => a.status == SessionStatus.closed);
+    expect(a.status, SessionStatus.closed);
+    a.updateHost(good);
+    await tester.pump();
+    stateOf(a).reconnect();
+    await until(tester, () => a.status == SessionStatus.connected);
+    expect(a.status, SessionStatus.connected);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.byType(SftpScreen), findsNothing, reason: 'not popping up over the terminal later');
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('a waiting mark from the bell stays when a question is dropped', (tester) async {
+    final strict = await strictServer(tester);
+    final sessions = await home(tester);
+    final a = await openSession(tester, sessions, 'shell');
+    final b = sessions.open(Host(id: 'h-strict', hostname: '127.0.0.1', port: strict, username: 'wide', password: 'pw'));
+    a.show();
+    await tester.pump();
+    terminalOf(b).write('\x07'); // the program rang the bell
+    expect(b.attention, isTrue);
+    await until(tester, () => b.status == SessionStatus.closed); // its question was dropped
+    expect(b.status, SessionStatus.closed);
+    expect(b.attention, isTrue, reason: 'the bell still says the program wants you');
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  /// A TCP proxy in front of the test server: [mode] 'ok', 'reset' (accept
+  /// then close: dies in the SSH handshake), 'hole' (accept, never answer),
+  /// 'down' (no listener: connection refused).
+  Future<({int port, void Function() drop, Future<void> Function(String) mode})> proxy(WidgetTester tester) async {
+    final r = (await tester.runAsync(() async {
+      ServerSocket? server = await ServerSocket.bind('127.0.0.1', 0);
+      final port0 = server.port;
+      final open = <Socket>[];
+      var m = 'ok';
+      void serve(ServerSocket srv) => srv.listen((c) async {
+            if (m == 'reset') {
+              c.destroy();
+              return;
+            }
+            // A proxy for a network that breaks: errors on its own
+            // sockets (a reset peer) are what it is for.
+            c.done.ignore();
+            if (m == 'hole') {
+              open.add(c);
+              c.listen((_) {}, onError: (_) {});
+              return;
+            }
+            try {
+              final up = await Socket.connect('127.0.0.1', port);
+              up.done.ignore();
+              open..add(c)..add(up);
+              c.listen(up.add, onDone: () => up.destroy(), onError: (_) => up.destroy());
+              up.listen(c.add, onDone: () => c.destroy(), onError: (_) => c.destroy());
+            } catch (_) {
+              c.destroy();
+            }
+          }, onError: (_) {});
+      serve(server);
+      return (
+        port: port0,
+        drop: () {
+          for (final s in open) {
+            s.destroy();
+          }
+          open.clear();
+        },
+        mode: (String v) async {
+          m = v;
+          if (v == 'down') {
+            await server?.close();
+            server = null;
+          } else if (server == null) {
+            server = await ServerSocket.bind('127.0.0.1', port0);
+            serve(server!);
+          }
+        },
+      );
+    }))!;
+    addTearDown(() => tester.runAsync(() => r.mode('down')));
+    final line = storage['known_hosts_v1']!.trim().split('\n').first;
+    final key = line.substring(line.indexOf(' ') + 1);
+    storage['known_hosts_v1'] = '${storage['known_hosts_v1']}${SSHKnownHosts.hostName('127.0.0.1', port: r.port)} $key\n';
+    return r;
+  }
+
+  /// Waits for [done] while the app's timers run: a second of the test's
+  /// clock, and some real time for the server, per step.
+  Future<void> overTime(WidgetTester tester, bool Function() done, {int seconds = 60}) async {
+    for (var i = 0; i < seconds && !done(); i++) {
+      await tester.pump(const Duration(seconds: 1));
+      await settle(tester, rounds: 1);
+    }
+  }
+
+  Future<OpenSession> throughProxy(WidgetTester tester, Sessions sessions, int port) async {
+    final s = sessions.open(Host(id: 'h-px', hostname: '127.0.0.1', port: port, username: 'shell', password: 'pw'));
+    await until(tester, () => s.status == SessionStatus.connected);
+    expect(s.status, SessionStatus.connected);
+    await settle(tester);
+    return s;
+  }
+
+  testWidgets('a reconnect cut off in the middle of the login keeps retrying', (tester) async {
+    final p = await proxy(tester);
+    final sessions = await home(tester);
+    final s = await throughProxy(tester, sessions, p.port);
+    // The network drops; the next attempts get through to the server but
+    // are cut during the handshake (a handover, a server booting).
+    await tester.runAsync(() => p.mode('reset'));
+    p.drop();
+    await overTime(tester, () => s.status == SessionStatus.connecting, seconds: 10);
+    await overTime(tester, () => s.status != SessionStatus.connecting, seconds: 10);
+    expect(s.status, SessionStatus.reconnecting, reason: 'still retrying after a cut handshake');
+    await tester.runAsync(() => p.mode('ok'));
+    await overTime(tester, () => s.status == SessionStatus.connected);
+    expect(s.status, SessionStatus.connected);
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('a login that never answers is given up and retried; Enter starts again sooner', (tester) async {
+    final p = await proxy(tester);
+    final sessions = await home(tester);
+    final s = await throughProxy(tester, sessions, p.port);
+    await tester.runAsync(() => p.mode('hole')); // the server never answers
+    p.drop();
+    await overTime(tester, () => s.status == SessionStatus.connecting, seconds: 10);
+    expect(s.status, SessionStatus.connecting);
+    // After a while, Enter (or ⟳, or tapping the session) starts again.
+    await tester.pump(const Duration(seconds: 11));
+    await settle(tester, rounds: 1);
+    expect(find.byTooltip('Reconnect'), findsOneWidget, reason: 'a way to start again');
+    await tester.runAsync(() => p.mode('ok'));
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await overTime(tester, () => s.status == SessionStatus.connected, seconds: 10);
+    expect(s.status, SessionStatus.connected, reason: 'Enter gave up the stuck attempt');
+
+    // Left alone, a login that never answers is given up after 30 s, and
+    // retried.
+    await tester.runAsync(() => p.mode('hole'));
+    p.drop();
+    await overTime(tester, () => s.status == SessionStatus.connecting, seconds: 10);
+    await overTime(tester, () => s.status != SessionStatus.connecting, seconds: 40);
+    expect(s.status, SessionStatus.reconnecting, reason: 'given up after the login timeout, and retrying');
+    await tester.runAsync(() => p.mode('ok'));
+    await overTime(tester, () => s.status == SessionStatus.connected);
+    expect(s.status, SessionStatus.connected);
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('a server that locks you out after a wrong password is not retried', (tester) async {
+    final strict = await extraServer(tester, ['--max-auth-tries', '2'], trust: true);
+    final p = await proxy(tester);
+    final sessions = await home(tester);
+    final s = await throughProxy(tester, sessions, p.port);
+    // Reconnecting to a server with MaxAuthTries 2, with a stale password.
+    s.updateHost(Host(id: 'h-px', hostname: '127.0.0.1', port: strict, username: 'shell', password: 'bad'));
+    await tester.pump();
+    p.drop();
+    await until(tester, () => find.text('Password').evaluate().isNotEmpty);
+    expect(find.text('Password'), findsOneWidget, reason: 'asked after the saved password failed');
+    await tester.enterText(dialogField(), 'worse');
+    await tester.tap(find.text('OK'));
+    await tester.pump();
+    await until(tester, () => s.status != SessionStatus.connecting);
+    expect(s.status, SessionStatus.closed, reason: 'no retries after a lockout');
+    expect(screenText(s), contains('the server closed the connection'));
+    await overTime(tester, () => find.text('Password').evaluate().isNotEmpty, seconds: 10);
+    expect(find.text('Password'), findsNothing, reason: 'not asked again by itself');
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('the login timeout starts afresh once a question is answered', (tester) async {
+    final p = await proxy(tester);
+    final sessions = await home(tester);
+    final s = await throughProxy(tester, sessions, p.port);
+    s.updateHost(Host(id: 'h-px', hostname: '127.0.0.1', port: p.port, username: 'shell')); // asks every time
+    await tester.pump();
+    p.drop();
+    await until(tester, () => find.text('Password').evaluate().isNotEmpty);
+    expect(find.text('Password'), findsOneWidget);
+    // Looking the password up takes 45 s (the login timeout ran out at
+    // 30 s, with the question still open); then the server takes 20 s more
+    // (its answer isn't read during the test's fake seconds). 65 s after
+    // the question, the first timeout run would be over; one started afresh
+    // at the answer is not.
+    for (var i = 0; i < 45; i++) {
+      await tester.pump(const Duration(seconds: 1));
+    }
+    await tester.enterText(dialogField(), 'pw');
+    await tester.tap(find.text('OK'));
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(seconds: 1));
+    }
+    expect(screenText(s), isNot(contains('did not finish the login')), reason: 'the time the question waited does not count');
+    await until(tester, () => s.status == SessionStatus.connected);
+    expect(s.status, SessionStatus.connected);
+    expect(screenText(s), isNot(contains('did not finish the login')), reason: 'the time the question waited does not count');
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('an attempt given up for a new one does not stop the new one retrying', (tester) async {
+    final p = await proxy(tester);
+    final sessions = await home(tester);
+    final s = await throughProxy(tester, sessions, p.port);
+    await tester.runAsync(() => p.mode('hole'));
+    p.drop();
+    await overTime(tester, () => s.status == SessionStatus.connecting, seconds: 10);
+    await tester.pump(const Duration(seconds: 11));
+    await settle(tester, rounds: 1);
+    // The host's key is now an encrypted one: the new attempt asks for its
+    // passphrase while the old attempt's error comes in.
+    s.updateHost(Host(id: 'h-px', hostname: '127.0.0.1', port: p.port, username: 'shell', password: 'pw',
+        auth: AuthMethod.key, privateKey: '-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,DC23CECA21FA8018FAD029E213CBBC97\n\njMEkD5Wc84e6hIbj6BkjHscGnb6szKa1syi9v+QPtauVHordTfi7mGgCsFqZsfHQ\nCHTsabHSh8FjOf3t9v6ZIs+2PNotb6HJo/h/dHmYu7HOpc+8hIuME30NilQSdnpV\nglq8IX2BrBcZombrlg+hLLgRfI8n6aUxg0Y40VUZf/srU6qJ+fKDufqoD5Tp8Itn\nt6g9PSaRkMvUHs2Rp75hqcZ0FN6s1VIWvSsHiA7efxhY4bEzL4dDtMLRTotY65F1\ny850yU0hPcJSU72JLTFtP0O+5e2wTGlJpSNk8Xx6kbNwCP2sFiKf3LL1o9dmqmyz\n4+RATeMQMKReixNJuJxUTTHDiHsbCXGDQmeQKzudogaKX0xVWKx9Dj0ceAgxlu96\nFyH1W9ORVEGQ58bMXBl9LH+gE6JWpwDYmK7AYeUsoUPp5BMCfFqWam48dwhlPHRU\nNeC3ISs5Ab3g2NekG6zThZ1VP+XwhpI/lB893u7/Xu6ZxCACHDisn/Oqi/dRFSjn\nnzO51HB1gqhnzSr+/fOdRWAKSSUvUAtoBNnCk7iGpoldviYH5taB06GJjaThxNsp\nTWJ6GDHoI0hiwWi5/l1NTq6voAb9kIcBdeMlmtuNrvqoVdrOIR4Lf9jfHCISXC3x\nMeuMZgWtxcGuYq5CBzqQU4ldOTN+i0wf4Ve3GkpqLCzooyYliklWTfo0hl+SMSQQ\nYQ6TpUGAhm5SxzyRAl0UP2g5ngsmSUNDZAwIzata8jiU7VA8XfuIZsSTTSpS9S57\nE/r1sC24/UUNGszpbRS6eKEP2P2l6QcTRmgs6APJxRk/Zqul4ERtR4rnMkUrx69G\n5uXY372EL6oGjlpWpJlHUspylShwfq+XRhzFhSoEfNRH7Kqz/VU0go9CEVZ4feBu\n+SxA3OX2Rl0hZBnx5rR+mEP5SKqM6PZsi6rSsF9wFr7/MN41dRNPVyLIkA75zNIs\n8ej9GXdygXxZ1dCbH7OqP+Qh5sXz8qqPJeXMv3SEGsWE/v8ICAvy2E7NeTJ4kdh0\n5CPHVrAVifUi4Nouu9+ijoGqR+MfWmFtaEqO2j3Ne8slt/BWh7OnM8b3/S+XGif1\nBGeqvNhdnIsQ8z+rdUkupgooCSrcYoAosU/ntiaGPIFqr2bpuF3T1wlePZq4PVhV\necQBG5J9rJe5gWyCRxQ2mFCvKncKwa/KUwgmSIlpGOyEbanVoI/rnOMdR+KDjuF4\nQAqylN5RSFpj1+wgIFBZgcP3NlxJ9P1vvNKM/vXJ8Kz6mbfoJ9Vk8jkkSSs7mgVm\nszLLvW/qfUknSv/EA/9vSfmdNomvU2QotLGFZ/EbOIKbAy88ZWFDRM5edwLW+w8J\no0+HkydmQ3TarY23kxybQthKtgMCXii+s50Pc1m6jzrWuNKVLfCKSYPaIsAvMz3Y\nmukvTCeEmR+Fa4x4oSlAWV2ckzMH4V1/13+VZl4oahPYxx1gX+LdBd2ywgf9XiOj\n87Zh1dVvRovPhj1Dv3JKS4PWDZ8UyfKFXdsOI1WXmQXlA4Tj6qdYrsj7cn00qRQz\nMS0UzNvhiMGio/Hw4NuoUcdCTn4BW2+Uf9xTw55mZCSxAXIY4ewtn5w9UCldhg9q\n-----END RSA PRIVATE KEY-----\n\n'));
+    await tester.pump();
+    await tester.runAsync(() => p.mode('reset'));
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter); // gives up the stuck attempt
+    await until(tester, () => find.text('Key passphrase').evaluate().isNotEmpty);
+    expect(find.text('Key passphrase'), findsOneWidget);
+    await settle(tester, rounds: 5);
+    await tester.enterText(dialogField(), 'secret');
+    await tester.tap(find.text('OK'));
+    await tester.pump();
+    await until(tester, () => s.status != SessionStatus.connecting);
+    expect(s.status, SessionStatus.reconnecting, reason: 'its cut handshake is retried');
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('a changed host key turned down on reconnecting is not asked again by itself', (tester) async {
+    final other = await extraServer(tester, []); // its own host key
+    final p = await proxy(tester);
+    final sessions = await home(tester);
+    final s = await throughProxy(tester, sessions, p.port);
+    // The record for the other server holds another key: CHANGED, as when
+    // something in the network pretends to be the server.
+    final line = storage['known_hosts_v1']!.trim().split('\n').first;
+    final key = line.substring(line.indexOf(' ') + 1);
+    storage['known_hosts_v1'] = '${storage['known_hosts_v1']}${SSHKnownHosts.hostName('127.0.0.1', port: other)} $key\n';
+    s.updateHost(Host(id: 'h-px', hostname: '127.0.0.1', port: other, username: 'shell', password: 'pw'));
+    await tester.pump();
+    p.drop(); // reconnecting, to the server that answers with another key
+    await until(tester, () => find.text('Host key has CHANGED').evaluate().isNotEmpty);
+    expect(find.text('Host key has CHANGED'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pump();
+    await until(tester, () => s.status != SessionStatus.connecting);
+    expect(s.status, SessionStatus.closed, reason: 'no retries after a host key turned down');
+    expect(screenText(s), contains('Host key not accepted'));
+    await overTime(tester, () => find.text('Host key has CHANGED').evaluate().isNotEmpty, seconds: 10);
+    expect(find.text('Host key has CHANGED'), findsNothing, reason: 'not asked again by itself');
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('after a question that took a while, the attempt is not given up at once', (tester) async {
+    final p = await proxy(tester);
+    final sessions = await home(tester);
+    final s = await throughProxy(tester, sessions, p.port);
+    s.updateHost(Host(id: 'h-px', hostname: '127.0.0.1', port: p.port, username: 'shell')); // asks every time
+    await tester.pump();
+    p.drop();
+    await until(tester, () => find.text('Password').evaluate().isNotEmpty);
+    for (var i = 0; i < 15; i++) {
+      await tester.pump(const Duration(seconds: 1));
+    }
+    await tester.enterText(dialogField(), 'pw');
+    await tester.tap(find.text('OK'));
+    await tester.pump();
+    await tester.pump();
+    expect(s.status, SessionStatus.connecting);
+    expect(find.byTooltip('Reconnect'), findsNothing, reason: 'the time spent answering was not the attempt being slow');
+    await until(tester, () => s.status == SessionStatus.connected);
+    expect(s.status, SessionStatus.connected);
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('Files asked for while reconnecting open after the retry that logs in', (tester) async {
+    final p = await proxy(tester);
+    final sessions = await home(tester);
+    final s = await throughProxy(tester, sessions, p.port);
+    sessions.showList();
+    await tester.pumpAndSettle();
+    await tester.runAsync(() => p.mode('down'));
+    p.drop();
+    await overTime(tester, () => s.status == SessionStatus.reconnecting, seconds: 10);
+    expect(s.status, SessionStatus.reconnecting);
+    s.show();
+    stateOf(s).openFiles(); // as Files from the list does; this attempt fails
+    await tester.pump();
+    await overTime(tester, () => s.status == SessionStatus.reconnecting, seconds: 10);
+    await tester.runAsync(() => p.mode('ok'));
+    await overTime(tester, () => s.status == SessionStatus.connected);
+    expect(s.status, SessionStatus.connected);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.byType(SftpScreen), findsOneWidget, reason: 'the retry that logged in opens them');
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets("a file transfer keeps the screen on when another session lets it go", (tester) async {
+    final fake = FakeWakelock();
+    final real = wakelockPlusPlatformInstance;
+    wakelockPlusPlatformInstance = fake;
+    addTearDown(() => wakelockPlusPlatformInstance = real);
+    final sessions = await home(tester);
+    final a = await openSession(tester, sessions, 'shell'); // Keep screen on off
+    final b = await openSession(tester, sessions, 'wide', keepScreenOn: true);
+    stateOf(a).debugTransfer(running: true);
+    expect(fake.on, isTrue);
+    stateOf(b).disconnect(); // b no longer needs the screen on
+    await tester.pump();
+    expect(fake.on, isTrue, reason: "a's transfer still needs it");
+    stateOf(a).debugTransfer(running: false);
+    expect(fake.on, isFalse);
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('the screen stays on while any open session wants it', (tester) async {
+    final fake = FakeWakelock();
+    final real = wakelockPlusPlatformInstance;
+    wakelockPlusPlatformInstance = fake;
+    addTearDown(() => wakelockPlusPlatformInstance = real);
+    final sessions = await home(tester);
+    final a = await openSession(tester, sessions, 'shell', keepScreenOn: true);
+    final b = await openSession(tester, sessions, 'wide', keepScreenOn: true);
+    expect(fake.on, isTrue);
+    a.close();
+    await tester.pumpAndSettle();
+    expect(fake.on, isTrue, reason: 'the other session still wants it');
+    b.close();
+    await tester.pumpAndSettle();
+    expect(fake.on, isFalse);
+    await closeHome(tester, sessions);
+  }, skip: python == null);
 
   testWidgets('connecting, taps, long-presses, swipes and the keys row never open the keyboard', (tester) async {
     tester.testTextInput.log.clear();
@@ -388,6 +1205,41 @@ void main() {
         expect(tester.widget<TouchTerminal>(terminal()).fontSize, size);
       });
     }
+    await close(tester);
+  }, skip: python == null);
+
+  testWidgets('a program re-entered in the middle of a swipe gets no burst from before', (tester) async {
+    await open(tester, 'mouse');
+    final center = tester.getCenter(terminal());
+    final t = tester.widget<TouchTerminal>(terminal()).terminal;
+    for (var i = 0; i < 4; i++) {
+      await slowSwipe(tester, center, const Offset(0, -500)); // a long way down
+    }
+    await settle(tester);
+
+    // A swipe up (finger down), during which zellij's exit and re-attach
+    // arrive in two pieces before the next frame.
+    input.clear();
+    final g = await tester.startGesture(center);
+    await tester.pump(const Duration(milliseconds: 200));
+    for (var i = 0; i < 3; i++) {
+      await g.moveBy(Offset(0, lineHeight()));
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    t.write('\x1b[?1049l');
+    t.write('\x1b[?1049h\x1b[?1000h\x1b[?1006h');
+    await g.moveBy(Offset(0, lineHeight())); // before the next frame
+    await tester.pump(const Duration(milliseconds: 16));
+    for (var i = 0; i < 3; i++) {
+      await g.moveBy(Offset(0, lineHeight()));
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    await g.up();
+    await tester.pumpAndSettle();
+    await settle(tester);
+    final events = wheel.allMatches(sent('mouse')).map((m) => m.group(1)).toList();
+    expect(events, everyElement('64'), reason: 'wheel up only: $events');
+    expect(events.length, lessThanOrEqualTo(4), reason: 'a few steps, not a burst: $events');
     await close(tester);
   }, skip: python == null);
 

@@ -104,6 +104,14 @@ async def main(args):
     elif args.screens:
         extra["process_factory"] = screens_process(args.screens)
         extra["line_editor"] = False  # pass input on as typed, no echo
+    if args.max_auth_tries:
+        # A server that ends the connection after that many failed logins
+        # (OpenSSH's MaxAuthTries).
+        extra["max_auth_tries"] = args.max_auth_tries
+    if args.login_timeout:
+        # A server that gives up on a login left waiting (OpenSSH's
+        # LoginGraceTime), quickly.
+        extra["login_timeout"] = args.login_timeout
     server = await asyncssh.create_server(
         Server,
         "127.0.0.1",
@@ -123,6 +131,8 @@ async def main(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("root")
+    parser.add_argument("--login-timeout", type=float)
+    parser.add_argument("--max-auth-tries", type=int)
     parser.add_argument("--plain-rename", action="store_true")
     parser.add_argument("--rename-delay", type=float, default=0)
     parser.add_argument("--demo")
