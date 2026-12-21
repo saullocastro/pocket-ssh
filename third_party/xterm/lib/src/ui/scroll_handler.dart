@@ -116,9 +116,20 @@ class _TerminalScrollGestureHandlerState
     }
   }
 
-  ScrollCallback _onScrollOf(int switches) => (offset) {
+  ScrollCallback? _scrollCallback;
+  int? _scrollCallbackFor;
+
+  /// The same callback for the same view, so a rebuild doesn't lay the
+  /// view out again.
+  ScrollCallback _onScrollOf(int switches) {
+    if (_scrollCallbackFor != switches) {
+      _scrollCallbackFor = switches;
+      _scrollCallback = (offset) {
         if (switches == _switches) _onScroll(offset);
       };
+    }
+    return _scrollCallback!;
+  }
 
   void _onScroll(double offset) {
     final lineHeight = widget.getLineHeight();

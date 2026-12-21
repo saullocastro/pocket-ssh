@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:pocket_ssh/models/host.dart';
 import 'package:pocket_ssh/screens/home_screen.dart';
+import 'package:pocket_ssh/screens/sftp_screen.dart';
 import 'package:pocket_ssh/screens/terminal_screen.dart';
 import 'package:pocket_ssh/services/sessions.dart';
 import 'package:pocket_ssh/services/store.dart';
@@ -410,6 +411,123 @@ void main() {
       await settle(tester, rounds: 1);
     }
     expect(b.status, SessionStatus.connected);
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  Future<void> until(WidgetTester tester, bool Function() done) async {
+    for (var i = 0; i < 150 && !done(); i++) {
+      await settle(tester, rounds: 1);
+    }
+  }
+
+  testWidgets('switching from the sheet while writing in the compose bar does not flash the keyboard', (tester) async {
+    final sessions = await home(tester);
+    final a = await openSession(tester, sessions, 'shell');
+    final b = await openSession(tester, sessions, 'wide');
+    await tester.tap(find.byTooltip('Compose bar').hitTestable());
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Hide keyboard').hitTestable(), findsOneWidget, reason: 'writing in the compose bar');
+
+    await tester.tap(find.byTooltip('Sessions').hitTestable());
+    await tester.pumpAndSettle();
+    tester.testTextInput.log.clear();
+    await tester.tap(find.descendant(of: find.byType(BottomSheet), matching: find.text(a.title)));
+    await tester.pumpAndSettle();
+    expect(sessions.current, a);
+    expect(keyboardCalls(tester), isNot(contains('TextInput.show')), reason: 'no keyboard flash on switching');
+
+    // Back in the first one, its compose bar can be written in again.
+    b.show();
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(TextField).hitTestable());
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Hide keyboard').hitTestable(), findsOneWidget, reason: 'the compose bar takes the keyboard again');
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('a question that waited longer than its connection is not asked', (tester) async {
+    // A second server, which gives up on a login after 2 s, as OpenSSH does
+    // after its LoginGraceTime (2 minutes by default). Its host key is new.
+    final strict = (await tester.runAsync(() async {
+      final p = await Process.start(python!, [
+        'test/fixtures/sftp_server.py', dir.path, '--screens', dir.path, '--login-timeout', '2', //
+      ]);
+      final port = Completer<int>();
+      p.stdout.transform(utf8.decoder).transform(const LineSplitter()).listen((l) {
+        if (l.startsWith('PORT ') && !port.isCompleted) port.complete(int.parse(l.split(' ')[1]));
+      });
+      return (p, await port.future.timeout(const Duration(seconds: 20)));
+    }))!;
+    addTearDown(() => strict.$1.kill());
+    final sessions = await home(tester);
+    final a = await openSession(tester, sessions, 'shell');
+    final b = sessions.open(Host(id: 'h-strict', hostname: '127.0.0.1', port: strict.$2, username: 'wide', password: 'pw'));
+    a.show();
+    await until(tester, () => b.attention);
+    expect(b.attention, isTrue, reason: 'its host key question waits');
+    await until(tester, () => b.status == SessionStatus.closed);
+    expect(b.status, SessionStatus.closed);
+    expect(b.attention, isFalse, reason: 'nothing waits for you any more');
+    b.show();
+    await tester.pumpAndSettle();
+    expect(find.text('New server'), findsNothing, reason: 'not asked for a connection that is gone');
+    expect(storage['known_hosts_v1'], isNot(contains(SSHKnownHosts.hostName('127.0.0.1', port: strict.$2))));
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('Files asked for from the list open when the session is shown, not over the list', (tester) async {
+    final sessions = await home(tester);
+    final a = sessions.open(hostFor('shell'), openFiles: true);
+    sessions.showList(); // before the login lands
+    await tester.pump();
+    await until(tester, () => a.status == SessionStatus.connected);
+    await settle(tester);
+    expect(find.text('Open sessions'), findsOneWidget);
+    expect(find.text('Open sessions').hitTestable(), findsOneWidget, reason: 'nothing pushed over the list');
+    a.show();
+    await tester.pump(); // shown; the Files page is pushed after this frame
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400)); // the page's way in; not long enough for
+    // the Files screen's own timeouts, which run on the test's clock against a real server
+    expect(find.byType(SftpScreen), findsOneWidget, reason: 'the files open once the session is shown');
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('a host key is saved for the server it came from, even if the host was edited meanwhile', (tester) async {
+    final sessions = await home(tester);
+    final a = await openSession(tester, sessions, 'shell');
+    storage['known_hosts_v1'] = ''; // the next one meets a new server
+    final b = sessions.open(hostFor('wide'));
+    a.show();
+    await until(tester, () => b.attention);
+    expect(b.attention, isTrue, reason: 'its host key question waits');
+    // Meanwhile the host is edited to another port.
+    b.updateHost(b.host.copy(id: b.host.id)..port = 1);
+    b.show();
+    await tester.pumpAndSettle();
+    expect(find.text('New server'), findsOneWidget);
+    await tester.tap(find.text('Trust'));
+    await until(tester, () => b.status == SessionStatus.connected);
+    expect(b.status, SessionStatus.connected);
+    final known = storage['known_hosts_v1']!;
+    expect(known, contains(SSHKnownHosts.hostName('127.0.0.1', port: port)));
+    expect(known, isNot(contains(SSHKnownHosts.hostName('127.0.0.1', port: 1))));
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('tapping the host of a disconnected session connects it again', (tester) async {
+    await Store.saveHosts([hostFor('shell')]);
+    final sessions = await home(tester);
+    final a = await openSession(tester, sessions, 'shell');
+    stateOf(a).disconnect();
+    await tester.pump();
+    expect(a.status, SessionStatus.closed);
+    sessions.showList();
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining('· open').hitTestable());
+    await until(tester, () => a.status == SessionStatus.connected);
+    expect(sessions.current, a);
+    expect(a.status, SessionStatus.connected);
     await closeHome(tester, sessions);
   }, skip: python == null);
 

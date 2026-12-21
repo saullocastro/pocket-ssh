@@ -102,7 +102,13 @@ class _HostListScreenState extends State<HostListScreen> {
       return;
     }
     open.show();
-    if (files) (open.key.currentState as TerminalScreenState?)?.openFiles();
+    final screen = open.key.currentState as TerminalScreenState?;
+    // Tapping the host of a session that is disconnected connects it again.
+    if (files) {
+      screen?.openFiles();
+    } else {
+      screen?.reconnect();
+    }
   }
 
   Future<void> _close(OpenSession session) async {

@@ -128,6 +128,12 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
 
   Host get h => widget.host;
 
+  /// The host as it was when the current connection attempt began. An edit
+  /// in the host list applies from the next attempt: the one under way
+  /// keeps checking and saving the host key, and logging in, for the
+  /// server it is connected to.
+  late Host _attempt = widget.host;
+
   @override
   void initState() {
     super.initState();
@@ -240,6 +246,9 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
       // reconnection uses its settings); the screen's own copies follow.
       if (_title == old.host.title) _title = widget.host.title;
       _keepScreenOn = widget.host.keepScreenOn;
+      // A password typed for the old server or user is not for the new.
+      final o = old.host, n = widget.host;
+      if (o.hostname != n.hostname || o.port != n.port || o.username != n.username) _typedPassword = null;
       _syncWakelock();
       _report();
     }
@@ -248,10 +257,21 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
       // A question that waited for this session to be shown can be asked.
       _shown?.complete();
       _shown = null;
-      // Shown again: the focus for a hardware keyboard (never the
-      // on-screen one), unless the compose bar is being written in.
+      // Taking the focus is allowed again (see [_leave]), even if a
+      // question covers the terminal now.
+      _focus.canRequestFocus = !_composeFocus.hasFocus;
+      _composeFocus.canRequestFocus = true;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && widget.active && _onTop && !_composeFocus.hasFocus) _focusTerminal();
+        if (!mounted || !widget.active) return;
+        // Files asked for from the list while this session was logging
+        // in, in the background.
+        if (_filesAfterLogin && _status == _Status.connected && _onTop) {
+          _filesAfterLogin = false;
+          _openFiles();
+        }
+        // Shown again: the focus for a hardware keyboard (never the
+        // on-screen one), unless the compose bar is being written in.
+        if (_onTop && !_composeFocus.hasFocus) _focusTerminal();
       });
     } else {
       // Sent to the background: it loses the focus, and with it the
@@ -263,12 +283,29 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
   }
 
   /// Lets go of the focus before this session is left from its own sheet.
-  /// Closing the sheet hands the focus back to this terminal, before the
-  /// switch is drawn, and that would reopen its keyboard for a moment.
-  /// [_focusTerminal] allows the focus again when it is shown.
+  /// Closing the sheet hands the focus back to this screen (the terminal
+  /// or the compose bar), before the switch is drawn, and that would
+  /// reopen its keyboard for a moment. Allowed again when it is shown.
   void _leave() {
     _softKeyboard = false;
     _focus.canRequestFocus = false;
+    _composeFocus.canRequestFocus = false;
+  }
+
+  /// Ends the wait of a question that was waiting for this session to be
+  /// shown (its connection attempt is over), and its mark.
+  void _dropQuestion() {
+    final shown = _shown;
+    if (shown == null) return;
+    _shown = null;
+    shown.complete();
+    if (mounted) widget.session?.report(attention: false);
+  }
+
+  /// Connects again now, if not connected or connecting: as tapping the
+  /// host in the list asks.
+  void reconnect() {
+    if (_status == _Status.closed) _connect();
   }
 
   /// Tells the lists of sessions how this one is doing.
@@ -513,6 +550,9 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
 
   Future<void> _connect() async {
     final gen = ++_generation;
+    _attempt = h;
+    // A question still waiting from the attempt before is not asked.
+    _dropQuestion();
     _retryTimer?.cancel();
     _stopCountdown();
     _userClosed = false;
@@ -520,14 +560,14 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     setState(() => _status = _Status.connecting);
     _report();
     _syncWakelock();
-    _write('\x1b[90mConnecting to ${h.hostname}:${h.port}…\x1b[0m\r\n');
+    _write('\x1b[90mConnecting to ${_attempt.hostname}:${_attempt.port}…\x1b[0m\r\n');
 
     SSHClient? client;
     try {
       final identities = await _loadIdentities();
       final socket = await SSHSocket.connect(
-        h.hostname,
-        h.port,
+        _attempt.hostname,
+        _attempt.port,
         timeout: const Duration(seconds: 15),
       );
       if (gen != _generation) {
@@ -535,14 +575,18 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
         return;
       }
       final known = SSHKnownHosts.parse(await Store.loadKnownHosts());
+      if (gen != _generation || !mounted) {
+        socket.destroy();
+        return;
+      }
 
       client = SSHClient(
         socket,
-        username: h.username,
+        username: _attempt.username,
         identities: identities,
         // Ask for a host key of a type already on record first, as ssh does.
         algorithms: SSHAlgorithms(
-          hostkey: known.hostKeyAlgorithms(h.hostname, port: h.port),
+          hostkey: known.hostKeyAlgorithms(_attempt.hostname, port: _attempt.port),
         ),
         onVerifyHostKeyBlob: (type, fingerprint, hostKey) =>
             _verifyHostKey(known, fingerprint, hostKey),
@@ -574,7 +618,9 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
       _retries = 0;
       setState(() => _status = _Status.connected);
       _report();
-      if (_filesAfterLogin) {
+      // Not over another session or the host list: it waits until this
+      // one is shown.
+      if (_filesAfterLogin && widget.active) {
         _filesAfterLogin = false;
         _openFiles();
       }
@@ -600,7 +646,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
 
       // E.g. `zellij attach --create main`: back into the same session
       // after every reconnect.
-      final startup = h.startupCommand.trim();
+      final startup = _attempt.startupCommand.trim();
       if (startup.isNotEmpty) {
         session.write(Uint8List.fromList(utf8.encode('$startup\r')));
       }
@@ -616,6 +662,8 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
 
   void _onClosed(int gen, String message, {bool error = false}) {
     if (gen != _generation || _status == _Status.closed) return;
+    // A question still waiting is for a connection that is gone.
+    _dropQuestion();
     _session = null;
     _client?.close();
     _client = null;
@@ -653,6 +701,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
   }
 
   void _disconnect() {
+    _dropQuestion();
     _userClosed = true;
     _retryTimer?.cancel();
     _stopCountdown();
@@ -677,9 +726,9 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
       return 'The private key could not be read. Is the passphrase right?';
     }
     if (e is SocketException) {
-      return 'Could not reach ${h.hostname}:${h.port} (${e.message}).';
+      return 'Could not reach ${_attempt.hostname}:${_attempt.port} (${e.message}).';
     }
-    if (e is TimeoutException) return 'Timed out connecting to ${h.hostname}.';
+    if (e is TimeoutException) return 'Timed out connecting to ${_attempt.hostname}.';
     if (e is SSHError) return 'SSH error: $e';
     return 'Error: $e';
   }
@@ -687,27 +736,27 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
   // ---------------------------------------------------------- authentication
 
   Future<List<SSHKeyPair>?> _loadIdentities() async {
-    final pem = h.privateKey?.trim() ?? '';
-    if (h.auth != AuthMethod.key || pem.isEmpty) return null;
-    String? passphrase = h.passphrase;
+    final pem = _attempt.privateKey?.trim() ?? '';
+    if (_attempt.auth != AuthMethod.key || pem.isEmpty) return null;
+    String? passphrase = _attempt.passphrase;
     if ((passphrase == null || passphrase.isEmpty) && SSHKeyPair.isEncryptedPem(pem)) {
       passphrase = await _askText(
         title: 'Key passphrase',
-        message: 'The private key for ${h.title} is protected by a passphrase.',
+        message: 'The private key for ${_attempt.title} is protected by a passphrase.',
       );
       if (passphrase == null) throw const _Cancelled();
     }
     return SSHKeyPair.fromPem(pem, passphrase);
   }
 
-  String? get _knownPassword => h.password ?? _typedPassword;
+  String? get _knownPassword => _attempt.password ?? _typedPassword;
 
   Future<String?> _passwordRequest() async {
     if (!_savedPasswordTried && _knownPassword != null) {
       _savedPasswordTried = true;
       return _knownPassword;
     }
-    final p = await _askText(title: 'Password', message: h.address);
+    final p = await _askText(title: 'Password', message: _attempt.address);
     if (p != null) _typedPassword = p;
     return p;
   }
@@ -728,7 +777,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
           .where((s) => s.isNotEmpty)
           .join('\n');
       final answer = await _askText(
-        title: request.name.trim().isEmpty ? h.address : request.name.trim(),
+        title: request.name.trim().isEmpty ? _attempt.address : request.name.trim(),
         message: message,
         obscure: !prompt.echo,
       );
@@ -746,12 +795,12 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
   ) async {
     final fp = utf8.decode(fingerprint, allowMalformed: true);
     final type = SSHHostKey.getType(hostKey);
-    final status = known.verify(h.hostname, hostKey, port: h.port);
+    final status = known.verify(_attempt.hostname, hostKey, port: _attempt.port);
     switch (status) {
       case SSHKnownHostStatus.known:
         return true;
       case SSHKnownHostStatus.revoked:
-        _write('\x1b[31mThe host key of ${h.hostname} has been revoked.\x1b[0m\r\n');
+        _write('\x1b[31mThe host key of ${_attempt.hostname} has been revoked.\x1b[0m\r\n');
         return false;
       case SSHKnownHostStatus.unknown:
       case SSHKnownHostStatus.changed:
@@ -769,9 +818,9 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     try {
       var text = await Store.loadKnownHosts();
       if (replace) {
-        text = SSHKnownHosts.removeHost(text, h.hostname, port: h.port);
+        text = SSHKnownHosts.removeHost(text, _attempt.hostname, port: _attempt.port);
       }
-      final line = SSHKnownHosts.line(h.hostname, hostKey, port: h.port);
+      final line = SSHKnownHosts.line(_attempt.hostname, hostKey, port: _attempt.port);
       if (text.isNotEmpty && !text.endsWith('\n')) text += '\n';
       await Store.saveKnownHosts('$text$line\n');
     } catch (e) {
@@ -948,8 +997,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     String? message,
     bool obscure = true,
   }) async {
-    await _untilShown();
-    if (!mounted) return null;
+    if (!await _untilShown()) return null;
     final controller = TextEditingController();
     return showDialog<String>(
       context: context,
@@ -991,8 +1039,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     required String type,
     required String fingerprint,
   }) async {
-    await _untilShown();
-    if (!mounted) return _KeyChoice.cancel;
+    if (!await _untilShown()) return _KeyChoice.cancel;
     final result = await showDialog<_KeyChoice>(
       context: context,
       barrierDismissible: false,
@@ -1008,11 +1055,11 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(changed
-                  ? 'The key ${h.hostname} sent does not match the one you '
+                  ? 'The key ${_attempt.hostname} sent does not match the one you '
                       'trusted before. Someone may be intercepting the '
                       'connection, or the server was reinstalled. Continue only '
                       'if you know why it changed.'
-                  : 'This is the first connection to ${h.hostname}. To be '
+                  : 'This is the first connection to ${_attempt.hostname}. To be '
                       'sure it is your server, check that this fingerprint '
                       'matches the server\'s own.'),
               const SizedBox(height: 16),
@@ -1050,11 +1097,17 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
   /// passphrase on reconnecting, say) is marked as waiting for you, and
   /// asks once you open it: never over what you are doing, where your
   /// typing would go into its question.
-  Future<void> _untilShown() async {
+  ///
+  /// False if the question is not to be asked any more: the screen is gone,
+  /// or the connection attempt it was for is over.
+  Future<bool> _untilShown() async {
+    final gen = _generation;
     final session = widget.session;
-    if (session == null || widget.active) return;
+    if (!mounted) return false;
+    if (session == null || widget.active) return true;
     session.report(attention: true);
     await (_shown ??= Completer<void>()).future;
+    return mounted && gen == _generation && _status == _Status.connecting;
   }
 
   /// Closes this session for good: the connection, and its screen.
