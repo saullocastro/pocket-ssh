@@ -340,12 +340,20 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
   void _stopLoginTimers() {
     _loginWatchdog?.cancel();
     _loginWatchdog = null;
+    _rewatchLogin = null;
     _slowTimer?.cancel();
     _slowTimer = null;
     _slowAttempt = false;
   }
 
+  /// Starts the login timeout of the attempt under way afresh: once the
+  /// last question is answered, the server gets the whole time again.
+  void Function()? _rewatchLogin;
+
   void _watchLogin(int gen, SSHClient client) {
+    _rewatchLogin = () {
+      if (gen == _generation && _status == _Status.connecting) _watchLogin(gen, client);
+    };
     _loginWatchdog?.cancel();
     _loginWatchdog = Timer(_loginTimeout, () {
       if (gen != _generation || _status != _Status.connecting) return;
@@ -726,11 +734,16 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
       }
     } catch (e) {
       client?.close();
+      // An attempt given up for a newer one: what it ran into says nothing
+      // about that one.
+      if (gen != _generation) return;
       // Retrying can't fix these, so don't reconnect by ourselves after
       // them. A connection cut in the middle of the login (a network
       // handover, a server still booting) is worth retrying, unless the
-      // server gave up while a question was waiting for you.
-      final abort = e is SSHAuthAbortError;
+      // server ended it on purpose (too many failed logins: retrying
+      // would only fail again, and look like an attack) or gave up while a
+      // question was waiting for you.
+      final abort = e is SSHAuthAbortError && e.reason is! SSHDisconnectError;
       if (e is _Cancelled ||
           (e is SSHAuthError && !abort) ||
           (abort && _questionsOpen > 0) ||
@@ -808,7 +821,14 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     if (e is SSHAuthFailError) {
       return 'Authentication failed. Check the username, password or key.';
     }
-    if (e is SSHAuthAbortError) return 'Login did not complete: ${e.message}';
+    if (e is SSHAuthAbortError) {
+      final reason = e.reason;
+      // The server's own words, when it said why.
+      if (reason is SSHDisconnectError && reason.message.trim().isNotEmpty) {
+        return 'Login did not complete: the server closed the connection (${reason.message.trim()}).';
+      }
+      return 'Login did not complete: ${e.message}';
+    }
     if (e is SSHHostkeyError) return 'Host key not accepted. Connection closed.';
     if (e is SSHKeyDecodeError) {
       return 'The private key could not be read. Is the passphrase right?';
@@ -1091,11 +1111,11 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     String? message,
     bool obscure = true,
   }) async {
-    _questionsOpen++;
+    _questionOpened();
     try {
       return await _askTextNow(title: title, message: message, obscure: obscure);
     } finally {
-      _questionsOpen--;
+      _questionClosed();
     }
   }
 
@@ -1146,12 +1166,23 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     required String type,
     required String fingerprint,
   }) async {
-    _questionsOpen++;
+    _questionOpened();
     try {
       return await _hostKeyDialogNow(changed: changed, type: type, fingerprint: fingerprint);
     } finally {
-      _questionsOpen--;
+      _questionClosed();
     }
+  }
+
+  void _questionOpened() {
+    _questionsOpen++;
+    if (mounted) setState(() {}); // the ⟳ button
+  }
+
+  void _questionClosed() {
+    if (--_questionsOpen > 0 || !mounted) return;
+    _rewatchLogin?.call();
+    setState(() {});
   }
 
   Future<_KeyChoice> _hostKeyDialogNow({

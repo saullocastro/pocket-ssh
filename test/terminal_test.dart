@@ -430,22 +430,45 @@ void main() {
     await closeHome(tester, sessions);
   }, skip: python == null);
 
+  /// Another test server, started with [args]; its host key is trusted if
+  /// [trust]. Its port.
+  Future<int> extraServer(WidgetTester tester, List<String> args, {bool trust = false}) async {
+    final r = (await tester.runAsync(() async {
+      final p = await Process.start(python!, ['test/fixtures/sftp_server.py', dir.path, '--screens', dir.path, ...args]);
+      final port = Completer<int>();
+      var key = '';
+      p.stdout.transform(utf8.decoder).transform(const LineSplitter()).listen((l) {
+        if (l.startsWith('HOSTKEY ')) key = l.substring(8);
+        if (l.startsWith('PORT ') && !port.isCompleted) port.complete(int.parse(l.split(' ')[1]));
+      });
+      return (p, await port.future.timeout(const Duration(seconds: 20)), () => key);
+    }))!;
+    addTearDown(() => r.$1.kill());
+    if (trust) {
+      storage['known_hosts_v1'] = '${storage['known_hosts_v1']}${SSHKnownHosts.hostName('127.0.0.1', port: r.$2)} ${r.$3()}\n';
+    }
+    return r.$2;
+  }
+
   /// A second server, which gives up on a login after 2 s, as OpenSSH does
   /// after its LoginGraceTime (2 minutes by default). Its host key is new,
   /// so a session to it waits on the New server question. Its port.
-  Future<int> strictServer(WidgetTester tester) async {
-    final strict = (await tester.runAsync(() async {
-      final p = await Process.start(python!, [
-        'test/fixtures/sftp_server.py', dir.path, '--screens', dir.path, '--login-timeout', '2', //
-      ]);
-      final port = Completer<int>();
-      p.stdout.transform(utf8.decoder).transform(const LineSplitter()).listen((l) {
-        if (l.startsWith('PORT ') && !port.isCompleted) port.complete(int.parse(l.split(' ')[1]));
-      });
-      return (p, await port.future.timeout(const Duration(seconds: 20)));
-    }))!;
-    addTearDown(() => strict.$1.kill());
-    return strict.$2;
+  Future<int> strictServer(WidgetTester tester) => extraServer(tester, ['--login-timeout', '2']);
+
+  Finder dialogField() => find.descendant(of: find.byType(AlertDialog), matching: find.byType(TextField));
+
+  /// What [s]'s terminal shows, a line wrapped at the edge joined back up.
+  String screenText(OpenSession s) {
+    final b = terminalOf(s).buffer;
+    final out = StringBuffer();
+    for (var i = 0; i < b.lines.length; i++) {
+      final line = b.lines[i].toString();
+      if (i > 0 && !b.lines[i].isWrapped) out.write('\n');
+      // A line that goes on in the next keeps its spaces up to the edge.
+      final goesOn = i + 1 < b.lines.length && b.lines[i + 1].isWrapped;
+      out.write(goesOn ? line : line.trimRight());
+    }
+    return out.toString();
   }
 
   Future<void> until(WidgetTester tester, bool Function() done) async {
@@ -784,6 +807,84 @@ void main() {
     await tester.runAsync(() => p.mode('ok'));
     await overTime(tester, () => s.status == SessionStatus.connected);
     expect(s.status, SessionStatus.connected);
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('a server that locks you out after a wrong password is not retried', (tester) async {
+    final strict = await extraServer(tester, ['--max-auth-tries', '2'], trust: true);
+    final p = await proxy(tester);
+    final sessions = await home(tester);
+    final s = await throughProxy(tester, sessions, p.port);
+    // Reconnecting to a server with MaxAuthTries 2, with a stale password.
+    s.updateHost(Host(id: 'h-px', hostname: '127.0.0.1', port: strict, username: 'shell', password: 'bad'));
+    await tester.pump();
+    p.drop();
+    await until(tester, () => find.text('Password').evaluate().isNotEmpty);
+    expect(find.text('Password'), findsOneWidget, reason: 'asked after the saved password failed');
+    await tester.enterText(dialogField(), 'worse');
+    await tester.tap(find.text('OK'));
+    await tester.pump();
+    await until(tester, () => s.status != SessionStatus.connecting);
+    expect(s.status, SessionStatus.closed, reason: 'no retries after a lockout');
+    expect(screenText(s), contains('the server closed the connection'));
+    await overTime(tester, () => find.text('Password').evaluate().isNotEmpty, seconds: 10);
+    expect(find.text('Password'), findsNothing, reason: 'not asked again by itself');
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('the login timeout starts afresh once a question is answered', (tester) async {
+    final p = await proxy(tester);
+    final sessions = await home(tester);
+    final s = await throughProxy(tester, sessions, p.port);
+    s.updateHost(Host(id: 'h-px', hostname: '127.0.0.1', port: p.port, username: 'shell')); // asks every time
+    await tester.pump();
+    p.drop();
+    await until(tester, () => find.text('Password').evaluate().isNotEmpty);
+    expect(find.text('Password'), findsOneWidget);
+    // Looking the password up takes 45 s (the login timeout ran out at
+    // 30 s, with the question still open); then the server takes 20 s more
+    // (its answer isn't read during the test's fake seconds). 65 s after
+    // the question, the first timeout run would be over; one started afresh
+    // at the answer is not.
+    for (var i = 0; i < 45; i++) {
+      await tester.pump(const Duration(seconds: 1));
+    }
+    await tester.enterText(dialogField(), 'pw');
+    await tester.tap(find.text('OK'));
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(seconds: 1));
+    }
+    expect(screenText(s), isNot(contains('did not finish the login')), reason: 'the time the question waited does not count');
+    await until(tester, () => s.status == SessionStatus.connected);
+    expect(s.status, SessionStatus.connected);
+    expect(screenText(s), isNot(contains('did not finish the login')), reason: 'the time the question waited does not count');
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('an attempt given up for a new one does not stop the new one retrying', (tester) async {
+    final p = await proxy(tester);
+    final sessions = await home(tester);
+    final s = await throughProxy(tester, sessions, p.port);
+    await tester.runAsync(() => p.mode('hole'));
+    p.drop();
+    await overTime(tester, () => s.status == SessionStatus.connecting, seconds: 10);
+    await tester.pump(const Duration(seconds: 11));
+    await settle(tester, rounds: 1);
+    // The host's key is now an encrypted one: the new attempt asks for its
+    // passphrase while the old attempt's error comes in.
+    s.updateHost(Host(id: 'h-px', hostname: '127.0.0.1', port: p.port, username: 'shell', password: 'pw',
+        auth: AuthMethod.key, privateKey: '-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,DC23CECA21FA8018FAD029E213CBBC97\n\njMEkD5Wc84e6hIbj6BkjHscGnb6szKa1syi9v+QPtauVHordTfi7mGgCsFqZsfHQ\nCHTsabHSh8FjOf3t9v6ZIs+2PNotb6HJo/h/dHmYu7HOpc+8hIuME30NilQSdnpV\nglq8IX2BrBcZombrlg+hLLgRfI8n6aUxg0Y40VUZf/srU6qJ+fKDufqoD5Tp8Itn\nt6g9PSaRkMvUHs2Rp75hqcZ0FN6s1VIWvSsHiA7efxhY4bEzL4dDtMLRTotY65F1\ny850yU0hPcJSU72JLTFtP0O+5e2wTGlJpSNk8Xx6kbNwCP2sFiKf3LL1o9dmqmyz\n4+RATeMQMKReixNJuJxUTTHDiHsbCXGDQmeQKzudogaKX0xVWKx9Dj0ceAgxlu96\nFyH1W9ORVEGQ58bMXBl9LH+gE6JWpwDYmK7AYeUsoUPp5BMCfFqWam48dwhlPHRU\nNeC3ISs5Ab3g2NekG6zThZ1VP+XwhpI/lB893u7/Xu6ZxCACHDisn/Oqi/dRFSjn\nnzO51HB1gqhnzSr+/fOdRWAKSSUvUAtoBNnCk7iGpoldviYH5taB06GJjaThxNsp\nTWJ6GDHoI0hiwWi5/l1NTq6voAb9kIcBdeMlmtuNrvqoVdrOIR4Lf9jfHCISXC3x\nMeuMZgWtxcGuYq5CBzqQU4ldOTN+i0wf4Ve3GkpqLCzooyYliklWTfo0hl+SMSQQ\nYQ6TpUGAhm5SxzyRAl0UP2g5ngsmSUNDZAwIzata8jiU7VA8XfuIZsSTTSpS9S57\nE/r1sC24/UUNGszpbRS6eKEP2P2l6QcTRmgs6APJxRk/Zqul4ERtR4rnMkUrx69G\n5uXY372EL6oGjlpWpJlHUspylShwfq+XRhzFhSoEfNRH7Kqz/VU0go9CEVZ4feBu\n+SxA3OX2Rl0hZBnx5rR+mEP5SKqM6PZsi6rSsF9wFr7/MN41dRNPVyLIkA75zNIs\n8ej9GXdygXxZ1dCbH7OqP+Qh5sXz8qqPJeXMv3SEGsWE/v8ICAvy2E7NeTJ4kdh0\n5CPHVrAVifUi4Nouu9+ijoGqR+MfWmFtaEqO2j3Ne8slt/BWh7OnM8b3/S+XGif1\nBGeqvNhdnIsQ8z+rdUkupgooCSrcYoAosU/ntiaGPIFqr2bpuF3T1wlePZq4PVhV\necQBG5J9rJe5gWyCRxQ2mFCvKncKwa/KUwgmSIlpGOyEbanVoI/rnOMdR+KDjuF4\nQAqylN5RSFpj1+wgIFBZgcP3NlxJ9P1vvNKM/vXJ8Kz6mbfoJ9Vk8jkkSSs7mgVm\nszLLvW/qfUknSv/EA/9vSfmdNomvU2QotLGFZ/EbOIKbAy88ZWFDRM5edwLW+w8J\no0+HkydmQ3TarY23kxybQthKtgMCXii+s50Pc1m6jzrWuNKVLfCKSYPaIsAvMz3Y\nmukvTCeEmR+Fa4x4oSlAWV2ckzMH4V1/13+VZl4oahPYxx1gX+LdBd2ywgf9XiOj\n87Zh1dVvRovPhj1Dv3JKS4PWDZ8UyfKFXdsOI1WXmQXlA4Tj6qdYrsj7cn00qRQz\nMS0UzNvhiMGio/Hw4NuoUcdCTn4BW2+Uf9xTw55mZCSxAXIY4ewtn5w9UCldhg9q\n-----END RSA PRIVATE KEY-----\n\n'));
+    await tester.pump();
+    await tester.runAsync(() => p.mode('reset'));
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter); // gives up the stuck attempt
+    await until(tester, () => find.text('Key passphrase').evaluate().isNotEmpty);
+    expect(find.text('Key passphrase'), findsOneWidget);
+    await settle(tester, rounds: 5);
+    await tester.enterText(dialogField(), 'secret');
+    await tester.tap(find.text('OK'));
+    await tester.pump();
+    await until(tester, () => s.status != SessionStatus.connecting);
+    expect(s.status, SessionStatus.reconnecting, reason: 'its cut handshake is retried');
     await closeHome(tester, sessions);
   }, skip: python == null);
 
