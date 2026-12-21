@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:dartssh2/dartssh2.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -333,6 +334,95 @@ void main() {
     await close(tester);
   }, skip: python == null);
 
+  testWidgets('swipes still scroll the program after the terminal is rebuilt', (tester) async {
+    await open(tester, 'mouse');
+    final center = tester.getCenter(terminal());
+
+    Future<void> expectWheel(String after) async {
+      input.clear();
+      await slowSwipe(tester, center, const Offset(0, -300));
+      await settle(tester);
+      expect(wheel.allMatches(sent('mouse')), isNotEmpty, reason: 'wheel events after $after');
+    }
+
+    ScrollBehavior behavior() => tester
+        .widget<ScrollConfiguration>(find.descendant(of: terminal(), matching: find.byType(ScrollConfiguration)).first)
+        .behavior;
+    final before = behavior();
+
+    // Each of these rebuilds the terminal. The scroll behaviour must stay the
+    // same (or equal), or the scroll view gets a new position that xterm
+    // never listens to, and swipes stop reaching zellij for good.
+    await tester.tap(find.text('Ctrl'));
+    await tester.pump();
+    await tester.tap(find.text('Ctrl'));
+    await tester.pump();
+    expect(identical(behavior(), before), isTrue, reason: 'the same scroll behaviour after a rebuild');
+    await expectWheel('toggling Ctrl');
+
+    await tester.tap(find.byTooltip('Show keyboard'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Hide keyboard'));
+    await tester.pumpAndSettle();
+    await expectWheel('showing and hiding the keyboard');
+
+    await tester.tap(find.byTooltip('More'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Terminal width…'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('At least 160 columns'));
+    await tester.pumpAndSettle();
+    await settle(tester);
+    expect(sizes['mouse']!.last.$1, 160);
+    await expectWheel('making the terminal wider');
+    await close(tester);
+  }, skip: python == null);
+
+  test('the scroll physics compare equal when rebuilt from the same parent', () {
+    const parent = BouncingScrollPhysics(parent: RangeMaintainingScrollPhysics());
+    // Not const: a build makes a new object each time.
+    final a = OnlyWhenScrollablePhysics(parent: [parent].first);
+    final b = OnlyWhenScrollablePhysics(parent: [parent].first);
+    expect(identical(a, b), isFalse);
+    expect(a, b);
+    expect(a.hashCode, b.hashCode);
+    expect(a == const OnlyWhenScrollablePhysics(parent: ClampingScrollPhysics()), isFalse);
+    expect(a == const OnlyWhenScrollablePhysics(), isFalse);
+  });
+
+  testWidgets("a mouse's wheel scrolls where its pointer is, not where a finger last touched", (tester) async {
+    await open(tester, 'mouse');
+    final rect = tester.getRect(terminal());
+    final touched = rect.topLeft + const Offset(40, 60);
+    final pointer = rect.center + const Offset(60, 120);
+
+    // The cells a tap clicks at the two places.
+    Future<String?> tapCell(Offset at) async {
+      input.clear();
+      await tester.tapAt(at);
+      await tester.pumpAndSettle();
+      await settle(tester);
+      return RegExp(r'<0;(\d+;\d+)M').firstMatch(sent('mouse'))?.group(1);
+    }
+
+    final pointerCell = await tapCell(pointer);
+    final touchedCell = await tapCell(touched); // and the last touch is here
+    expect(touchedCell, isNotNull);
+    expect(pointerCell, isNot(touchedCell));
+
+    // Then a mouse wheel turns with its pointer elsewhere.
+    input.clear();
+    final mouse = TestPointer(7, PointerDeviceKind.mouse);
+    await tester.sendEventToBinding(mouse.hover(pointer));
+    await tester.sendEventToBinding(mouse.scroll(const Offset(0, 120)));
+    await tester.pumpAndSettle();
+    await settle(tester);
+    final events = wheel.allMatches(sent('mouse')).toList();
+    expect(events, isNotEmpty);
+    expect(RegExp(r';(\d+;\d+)M').firstMatch(events.first.group(0)!)!.group(1), pointerCell);
+    await close(tester);
+  }, skip: python == null);
+
   testWidgets('in a full-screen program without the mouse, a swipe sends nothing and says why', (tester) async {
     await open(tester, 'alt');
     await slowSwipe(tester, tester.getCenter(terminal()), const Offset(0, -300));
@@ -480,13 +570,23 @@ void main() {
             platform: TerminalTargetPlatform.android,
           ));
       expect(click(top + 2), '\x1b[<0;5;3M', reason: 'the third row on screen');
+      // Scrolled back above the screen: no such row for the program, so no
+      // click (the tap is a plain tap), not one on the screen's top row.
+      expect(click(top - 1), isNull);
       h.touchStarted(CellOffset(4, top + 7));
       expect(wheelAt(h, TerminalMouseButton.wheelDown, t), '\x1b[<65;5;8M');
     });
   });
 
   test("the terminal's own replies are not typing", () {
-    for (final reply in ['\x1b[?1;2c', '\x1b[>0;276;0c', '\x1b[24;80R', '\x1b[0n', '\x1b]11;rgb:0000/0000/0000\x1b\\']) {
+    for (final reply in [
+      '\x1b[?1;2c',
+      '\x1b[>0;276;0c',
+      '\x1b[24;80R',
+      '\x1b[0n',
+      '\x1b[8;24;80t', // window size
+      '\x1b]11;rgb:0000/0000/0000\x1b\\',
+    ]) {
       expect(isAutomaticReply(reply), isTrue, reason: reply);
       expect(isTerminalReport(reply), isTrue, reason: reply);
     }

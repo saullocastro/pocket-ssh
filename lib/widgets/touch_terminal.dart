@@ -49,10 +49,12 @@ bool isMouseReport(String data) => data.startsWith('\x1b[<') || data.startsWith(
 
 /// Whether [data] is the terminal answering a program's query by itself:
 /// device attributes (ESC [ ? … c), cursor position (ESC [ row ; col R),
-/// status (ESC [ 0 n), or an OSC or DCS reply.
+/// status (ESC [ 0 n), window size (ESC [ 8 ; rows ; cols t, and the other
+/// window reports ending in t), or an OSC or DCS reply.
 bool isAutomaticReply(String data) =>
     RegExp(r'^\x1b\[[?>]?[0-9;]*c$').hasMatch(data) ||
     RegExp(r'^\x1b\[[0-9]+;[0-9]+R$').hasMatch(data) ||
+    RegExp(r'^\x1b\[[0-9;]+t$').hasMatch(data) ||
     data == '\x1b[0n' ||
     data.startsWith('\x1b]') ||
     data.startsWith('\x1bP');
@@ -114,12 +116,25 @@ class TouchWheelMouseHandler implements TerminalMouseHandler {
     _lines = 0;
   }
 
+  /// A mouse with a wheel (Bluetooth, say) scrolled with its pointer over
+  /// [cell]: its wheel events are reported there, not where a finger last
+  /// touched.
+  void pointerAt(CellOffset cell) => _touch = cell;
+
   /// [at] counts rows from the top of the scrollback; programs count from
-  /// the top of the screen.
-  static CellOffset _onScreen(CellOffset at, TerminalState state) {
+  /// the top of the screen. Null for a row above the screen (the view is
+  /// scrolled back): the program has no such row, so nothing is reported
+  /// and a tap there is a plain tap.
+  static CellOffset? _onScreen(CellOffset at, TerminalState state) {
     if (state is! Terminal) return at;
     final top = state.buffer.lines.length - state.viewHeight;
-    return CellOffset(at.x, (at.y - top).clamp(0, state.viewHeight - 1));
+    if (at.y < top) return null;
+    return CellOffset(at.x, math.min(at.y - top, state.viewHeight - 1));
+  }
+
+  static String? _report(int code, CellOffset at, TerminalState state, {bool release = false}) {
+    final cell = _onScreen(at, state);
+    return cell == null ? null : mouseReport(code, cell, state.mouseReportMode, release: release);
   }
 
   @override
@@ -142,14 +157,14 @@ class TouchWheelMouseHandler implements TerminalMouseHandler {
         TerminalMouseButton.wheelLeft => 66,
         _ => 67,
       };
-      return mouseReport(code, _onScreen(_touch ?? event.position, state), state.mouseReportMode);
+      return _report(code, _touch ?? event.position, state);
     }
     if (button == TerminalMouseButton.left) {
       return switch (state.mouseMode) {
         MouseMode.none => null,
         // Only presses are reported in this mode.
-        MouseMode.clickOnly => down ? mouseReport(0, _onScreen(event.position, state), state.mouseReportMode) : null,
-        _ => mouseReport(0, _onScreen(event.position, state), state.mouseReportMode, release: !down),
+        MouseMode.clickOnly => down ? _report(0, event.position, state) : null,
+        _ => _report(0, event.position, state, release: !down),
       };
     }
     return inner(event);
@@ -173,6 +188,17 @@ class OnlyWhenScrollablePhysics extends ScrollPhysics {
 
   @override
   bool shouldAcceptUserOffset(ScrollMetrics position) => position.minScrollExtent != position.maxScrollExtent;
+
+  // Equal when built again from the same parent. A ScrollConfiguration
+  // whose physics compare unequal tells every Scrollable below to replace
+  // its scroll position, and xterm's scroll view keeps listening to the old
+  // one: swipes then stop reaching zellij as wheel events, for good.
+  @override
+  bool operator ==(Object other) =>
+      other.runtimeType == runtimeType && other is OnlyWhenScrollablePhysics && other.parent == parent;
+
+  @override
+  int get hashCode => Object.hash(runtimeType, parent);
 }
 
 /// xterm's [TerminalView] with the touch handling a phone needs:
@@ -262,10 +288,30 @@ class TouchTerminalState extends State<TouchTerminal> {
   double _scale = 1;
   Offset _focal = Offset.zero;
 
+  /// The scroll behaviour below this widget. Made here, not in [build], so
+  /// that a rebuild (Ctrl, the keyboard, a pinch, the width) hands the
+  /// Scrollables the same behaviour: a changed one replaces their scroll
+  /// positions, which xterm's scroll view doesn't follow (see
+  /// [OnlyWhenScrollablePhysics]).
+  late ScrollBehavior _behavior;
+
   @override
   void initState() {
     super.initState();
     _vertical.addListener(_updateJump);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final parent = ScrollConfiguration.of(context);
+    _behavior = parent.copyWith(
+      scrollbars: false,
+      // A pinch moves the fingers apart, not up or down: averaging them
+      // keeps it from scrolling the terminal too.
+      multitouchDragStrategy: MultitouchDragStrategy.averageBoundaryPointers,
+      physics: OnlyWhenScrollablePhysics(parent: parent.getScrollPhysics(context)),
+    );
   }
 
   @override
@@ -309,15 +355,26 @@ class TouchTerminalState extends State<TouchTerminal> {
 
   // ---------------------------------------------------------------- pointers
 
+  /// The cell under [global], and the terminal's touch-aware mouse handler.
+  (CellOffset, TouchWheelMouseHandler)? _cellFor(Offset global) {
+    final view = widget.viewKey.currentState;
+    final handler = widget.terminal.mouseHandler;
+    if (view == null || handler is! TouchWheelMouseHandler) return null;
+    final render = view.renderTerminal;
+    return (render.getCellOffset(render.globalToLocal(global)), handler);
+  }
+
+  void _signal(PointerSignalEvent e) {
+    if (e is! PointerScrollEvent) return;
+    final at = _cellFor(e.position);
+    at?.$2.pointerAt(at.$1);
+  }
+
   void _down(PointerDownEvent e) {
     _pointers[e.pointer] = e.localPosition;
     if (_pointers.length == 1) {
-      final view = widget.viewKey.currentState;
-      final handler = widget.terminal.mouseHandler;
-      if (view != null && handler is TouchWheelMouseHandler) {
-        final render = view.renderTerminal;
-        handler.touchStarted(render.getCellOffset(render.globalToLocal(e.position)));
-      }
+      final at = _cellFor(e.position);
+      at?.$2.touchStarted(at.$1);
       _scrolling.removeWhere((c) => !c.mounted);
       _start = e.localPosition;
       _swiped = false;
@@ -486,14 +543,9 @@ class TouchTerminalState extends State<TouchTerminal> {
             onPointerMove: _move,
             onPointerUp: _up,
             onPointerCancel: _up,
+            onPointerSignal: _signal,
             child: ScrollConfiguration(
-              // A pinch moves the fingers apart, not up or down: averaging
-              // them keeps it from scrolling the terminal too.
-              behavior: ScrollConfiguration.of(context).copyWith(
-                scrollbars: false,
-                multitouchDragStrategy: MultitouchDragStrategy.averageBoundaryPointers,
-                physics: OnlyWhenScrollablePhysics(parent: ScrollConfiguration.of(context).getScrollPhysics(context)),
-              ),
+              behavior: _behavior,
               child: ClipRect(child: terminal),
             ),
           ),

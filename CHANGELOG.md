@@ -20,6 +20,7 @@ Newest first. Each `## X.Y.Z (date)` section becomes the notes of the GitHub Rel
   - Messages in the terminal appear above the keys row instead of covering it.
   - Empty screens (no hosts, no trusted keys, an empty folder, no connection to the files) say what to do next; with no hosts yet, *Add host* and *Quick connect* are right there.
 - Mouse clicks are reported on the right row in programs that use the oldest mouse encoding, and wide terminals report clicks past column 95 correctly there.
+- A tap while you're scrolled back through the output is a plain tap, not a click on the program's top row. A Bluetooth mouse's wheel scrolls the zellij pane under its pointer, not the one a finger last touched.
 
 ## 1.4.0 (2026-12-20)
 
