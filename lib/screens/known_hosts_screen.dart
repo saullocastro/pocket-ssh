@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../services/store.dart';
+import '../widgets/empty_state.dart';
 
 /// Lists the host keys the user has accepted, so a stale one can be removed.
 class KnownHostsScreen extends StatefulWidget {
@@ -41,15 +42,10 @@ class _KnownHostsScreenState extends State<KnownHostsScreen> {
     return Scaffold(
       appBar: AppBar(title: const Text('Trusted host keys')),
       body: _lines.isEmpty
-          ? const Center(
-              child: Padding(
-                padding: EdgeInsets.all(32),
-                child: Text(
-                  'No host keys saved yet. You are asked to trust a server\'s '
-                  'key the first time you connect to it.',
-                  textAlign: TextAlign.center,
-                ),
-              ),
+          ? const EmptyState(
+              icon: Icons.verified_user_outlined,
+              title: 'No trusted host keys yet',
+              message: 'You are asked to trust a server\'s key the first time you connect to it.',
             )
           : ListView.separated(
               itemCount: _lines.length,

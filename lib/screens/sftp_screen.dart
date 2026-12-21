@@ -11,6 +11,7 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../services/remote_files.dart';
 import '../services/store.dart';
+import '../widgets/empty_state.dart';
 
 /// Browse the server's files over SFTP, on the terminal's connection.
 class SftpScreen extends StatefulWidget {
@@ -718,35 +719,36 @@ class _SftpScreenState extends State<SftpScreen> {
 
   Widget _body() {
     if (_error != null) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(32),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Icon(Icons.cloud_off, size: 48),
-              const SizedBox(height: 16),
-              Text(_error!, textAlign: TextAlign.center),
-              const SizedBox(height: 16),
-              FilledButton.icon(
-                onPressed: _transfer == null ? _open : null,
-                icon: const Icon(Icons.refresh),
-                label: const Text('Retry'),
-              ),
-            ],
+      return EmptyState(
+        icon: Icons.cloud_off,
+        title: 'Files unavailable',
+        message: _error,
+        actions: [
+          FilledButton.icon(
+            onPressed: _transfer == null ? _open : null,
+            icon: const Icon(Icons.refresh),
+            label: const Text('Retry'),
           ),
-        ),
+        ],
       );
     }
     if (_files == null) return const SizedBox.shrink();
     return RefreshIndicator(
       onRefresh: _refresh,
       child: _entries.isEmpty && !_loading
-          ? ListView(
-              children: const [
-                SizedBox(height: 120),
-                Center(child: Text('This folder is empty')),
-              ],
+          ? LayoutBuilder(
+              // Scrollable, so pulling down still refreshes.
+              builder: (context, box) => SingleChildScrollView(
+                physics: const AlwaysScrollableScrollPhysics(),
+                child: SizedBox(
+                  height: box.maxHeight,
+                  child: const EmptyState(
+                    icon: Icons.folder_open,
+                    title: 'This folder is empty',
+                    message: 'Tap Upload to put a file from the phone here.',
+                  ),
+                ),
+              ),
             )
           : ListView.builder(
               padding: const EdgeInsets.only(bottom: 96),

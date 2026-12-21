@@ -1,8 +1,16 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:xterm/xterm.dart';
 
+import '../theme.dart';
+
+/// Height of the extra-keys row: a full 48 dp touch target.
+const extraKeysHeight = 48.0;
+
 /// The row of keys a phone keyboard lacks: Esc, Tab, Ctrl, Alt, arrows, etc.
 /// Ctrl and Alt are "sticky": tap once and they apply to the next key.
+///
+/// The keys never take the focus and never open the on-screen keyboard:
+/// they send straight to the terminal.
 class ExtraKeysBar extends StatelessWidget {
   const ExtraKeysBar({
     super.key,
@@ -23,39 +31,58 @@ class ExtraKeysBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final keys = <Widget>[
-      _Key('Esc', onTap: () => onKey(TerminalKey.escape)),
-      _Key('Tab', onTap: () => onKey(TerminalKey.tab)),
-      _Key('⇧Tab', onTap: () => onText('\x1b[Z')),
-      _Key('Ctrl', active: ctrl, onTap: onToggleCtrl),
-      _Key('Alt', active: alt, onTap: onToggleAlt),
-      _Key('←', onTap: () => onKey(TerminalKey.arrowLeft), repeat: true),
-      _Key('↑', onTap: () => onKey(TerminalKey.arrowUp), repeat: true),
-      _Key('↓', onTap: () => onKey(TerminalKey.arrowDown), repeat: true),
-      _Key('→', onTap: () => onKey(TerminalKey.arrowRight), repeat: true),
-      for (final s in const ['/', '-', '|', '~', '_', ':', '*', '&', '>', '<', r'$', '"', "'", '`', '\\'])
-        _Key(s, onTap: () => onText(s)),
-      _Key('Home', onTap: () => onKey(TerminalKey.home)),
-      _Key('End', onTap: () => onKey(TerminalKey.end)),
-      _Key('PgUp', onTap: () => onKey(TerminalKey.pageUp)),
-      _Key('PgDn', onTap: () => onKey(TerminalKey.pageDown)),
-      _Key('Del', onTap: () => onKey(TerminalKey.delete)),
-      for (final (i, k) in const [
-        TerminalKey.f1, TerminalKey.f2, TerminalKey.f3, TerminalKey.f4,
-        TerminalKey.f5, TerminalKey.f6, TerminalKey.f7, TerminalKey.f8,
-        TerminalKey.f9, TerminalKey.f10, TerminalKey.f11, TerminalKey.f12,
-      ].indexed)
-        _Key('F${i + 1}', onTap: () => onKey(k)),
+    // Groups, separated by a gap: what Claude Code and zellij use most
+    // comes first.
+    final groups = <List<Widget>>[
+      [
+        _Key('Esc', onTap: () => onKey(TerminalKey.escape)),
+        _Key('Tab', onTap: () => onKey(TerminalKey.tab)),
+        _Key('⇧Tab', semantics: 'Shift Tab', onTap: () => onText('\x1b[Z')),
+      ],
+      [
+        _Key('Ctrl', sticky: true, active: ctrl, onTap: onToggleCtrl),
+        _Key('Alt', sticky: true, active: alt, onTap: onToggleAlt),
+      ],
+      [
+        _Key('←', semantics: 'Left', onTap: () => onKey(TerminalKey.arrowLeft), repeat: true),
+        _Key('↑', semantics: 'Up', onTap: () => onKey(TerminalKey.arrowUp), repeat: true),
+        _Key('↓', semantics: 'Down', onTap: () => onKey(TerminalKey.arrowDown), repeat: true),
+        _Key('→', semantics: 'Right', onTap: () => onKey(TerminalKey.arrowRight), repeat: true),
+      ],
+      [
+        for (final s in const ['/', '-', '|', '~', '_', ':', '*', '&', '>', '<', r'$', '"', "'", '`', '\\'])
+          _Key(s, onTap: () => onText(s)),
+      ],
+      [
+        _Key('Home', onTap: () => onKey(TerminalKey.home)),
+        _Key('End', onTap: () => onKey(TerminalKey.end)),
+        _Key('PgUp', semantics: 'Page up', onTap: () => onKey(TerminalKey.pageUp), repeat: true),
+        _Key('PgDn', semantics: 'Page down', onTap: () => onKey(TerminalKey.pageDown), repeat: true),
+        _Key('Del', semantics: 'Delete', onTap: () => onKey(TerminalKey.delete), repeat: true),
+      ],
+      [
+        for (final (i, k) in const [
+          TerminalKey.f1, TerminalKey.f2, TerminalKey.f3, TerminalKey.f4,
+          TerminalKey.f5, TerminalKey.f6, TerminalKey.f7, TerminalKey.f8,
+          TerminalKey.f9, TerminalKey.f10, TerminalKey.f11, TerminalKey.f12,
+        ].indexed)
+          _Key('F${i + 1}', onTap: () => onKey(k)),
+      ],
     ];
 
     return Material(
-      color: const Color(0xFF1E1E1E),
+      color: TerminalColors.panel,
       child: SizedBox(
-        height: 44,
+        height: extraKeysHeight,
         child: ListView(
           scrollDirection: Axis.horizontal,
-          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
-          children: keys,
+          padding: const EdgeInsets.symmetric(horizontal: 4),
+          children: [
+            for (final (i, group) in groups.indexed) ...[
+              if (i > 0) const SizedBox(width: 8),
+              ...group,
+            ],
+          ],
         ),
       ),
     );
@@ -63,11 +90,22 @@ class ExtraKeysBar extends StatelessWidget {
 }
 
 class _Key extends StatefulWidget {
-  const _Key(this.label, {required this.onTap, this.active = false, this.repeat = false});
+  const _Key(
+    this.label, {
+    required this.onTap,
+    this.semantics,
+    this.active = false,
+    this.sticky = false,
+    this.repeat = false,
+  });
 
   final String label;
+  final String? semantics;
   final VoidCallback onTap;
   final bool active;
+
+  /// Ctrl and Alt: stay on for the next key.
+  final bool sticky;
   final bool repeat;
 
   @override
@@ -78,7 +116,7 @@ class _KeyState extends State<_Key> {
   bool _down = false;
   bool _holding = false;
 
-  // Arrow keys repeat while held, like a real keyboard.
+  // Arrow and paging keys repeat while held, like a real keyboard.
   Future<void> _startRepeat() async {
     _holding = true;
     await Future<void>.delayed(const Duration(milliseconds: 350));
@@ -89,40 +127,62 @@ class _KeyState extends State<_Key> {
   }
 
   @override
+  void dispose() {
+    _holding = false;
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final highlight = widget.active || _down;
+    final active = widget.active;
+    final Color fill = active
+        ? TerminalColors.accent
+        : _down
+            ? TerminalColors.keyPressed
+            : TerminalColors.key;
     // A plain GestureDetector (not a button) so tapping a key never takes
-    // focus away from the terminal and never hides the soft keyboard.
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTapDown: (_) => setState(() => _down = true),
-      onTapCancel: () => setState(() => _down = false),
-      onTapUp: (_) {
-        setState(() => _down = false);
-        widget.onTap();
-      },
-      onLongPressStart: widget.repeat ? (_) => _startRepeat() : null,
-      onLongPressEnd: widget.repeat
-          ? (_) {
-              _holding = false;
-              setState(() => _down = false);
-            }
-          : null,
-      child: Container(
-        margin: const EdgeInsets.symmetric(horizontal: 2),
-        padding: const EdgeInsets.symmetric(horizontal: 12),
-        alignment: Alignment.center,
-        constraints: const BoxConstraints(minWidth: 40),
-        decoration: BoxDecoration(
-          color: highlight ? const Color(0xFF43A047) : const Color(0xFF333333),
-          borderRadius: BorderRadius.circular(6),
-        ),
-        child: Text(
-          widget.label,
-          style: const TextStyle(
-            color: Colors.white,
-            fontSize: 14,
-            fontWeight: FontWeight.w500,
+    // the focus and never opens or hides the on-screen keyboard. The whole
+    // 48 dp tall cell reacts, not only the drawn key.
+    return Semantics(
+      button: true,
+      toggled: widget.sticky ? active : null,
+      label: widget.semantics ?? widget.label,
+      excludeSemantics: true,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTapDown: (_) => setState(() => _down = true),
+        onTapCancel: () => setState(() => _down = false),
+        onTapUp: (_) {
+          setState(() => _down = false);
+          widget.onTap();
+        },
+        onLongPressStart: widget.repeat ? (_) => _startRepeat() : null,
+        onLongPressEnd: widget.repeat
+            ? (_) {
+                _holding = false;
+                setState(() => _down = false);
+              }
+            : null,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 6),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 80),
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            alignment: Alignment.center,
+            constraints: const BoxConstraints(minWidth: 44),
+            decoration: BoxDecoration(
+              color: fill,
+              borderRadius: BorderRadius.circular(8),
+              border: widget.sticky && !active ? Border.all(color: TerminalColors.accent.withValues(alpha: 0.5)) : null,
+            ),
+            child: Text(
+              widget.label,
+              style: TextStyle(
+                color: active ? TerminalColors.onAccent : Colors.white,
+                fontSize: 15,
+                fontWeight: widget.sticky || active ? FontWeight.w600 : FontWeight.w500,
+              ),
+            ),
           ),
         ),
       ),

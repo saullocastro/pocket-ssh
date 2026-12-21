@@ -13,6 +13,10 @@ Listens on 127.0.0.1 on a free port, accepts user "test" with password
                   then wait; used for the store screenshots. Accepts any
                   user name, and prints "HOSTKEY <type> <key>".
 --port N          listen on port N instead of a free one
+--screens DIR     answer a shell request with the text in DIR/<user>.txt
+                  (as --demo), and print each piece of input the client
+                  sends as "INPUT <user> <hex>" and each window size change
+                  as "SIZE <user> <columns> <rows>"; for the terminal tests
 """
 import argparse
 import asyncio
@@ -57,6 +61,33 @@ def demo_process(text):
     return run
 
 
+def load_screen(path):
+    with open(path, encoding="utf-8") as f:
+        return f.read().replace("\\e", "\x1b").replace("\n", "\r\n")
+
+
+def screens_process(folder):
+    async def run(process):
+        user = process.get_extra_info("username")
+        size = process.term_size
+        print(f"SIZE {user} {size[0]} {size[1]}", flush=True)
+        process.stdout.write(load_screen(f"{folder}/{user}.txt"))
+        while True:
+            try:
+                data = await process.stdin.read(4096)
+            except asyncssh.TerminalSizeChanged as change:
+                print(f"SIZE {user} {change.width} {change.height}", flush=True)
+                continue
+            except (asyncssh.BreakReceived, asyncssh.SignalReceived):
+                continue
+            if not data:
+                break
+            print(f"INPUT {user} {data.encode().hex()}", flush=True)
+        process.exit(0)
+
+    return run
+
+
 async def main(args):
     if args.plain_rename:
         handler = asyncssh.sftp.SFTPServerHandler
@@ -64,13 +95,15 @@ async def main(args):
     cls = sftp_class(args.rename_delay)
     key = asyncssh.generate_private_key("ssh-ed25519")
     extra = {}
-    if args.demo:
+    if args.demo or args.screens:
         global ANY_USER
         ANY_USER = True
-        with open(args.demo, encoding="utf-8") as f:
-            text = f.read().replace("\\e", "\x1b").replace("\n", "\r\n")
-        extra["process_factory"] = demo_process(text)
         extra["encoding"] = "utf-8"
+    if args.demo:
+        extra["process_factory"] = demo_process(load_screen(args.demo))
+    elif args.screens:
+        extra["process_factory"] = screens_process(args.screens)
+        extra["line_editor"] = False  # pass input on as typed, no echo
     server = await asyncssh.create_server(
         Server,
         "127.0.0.1",
@@ -80,7 +113,7 @@ async def main(args):
         **extra,
     )
     port = server.sockets[0].getsockname()[1]
-    if args.demo:
+    if args.demo or args.screens:
         public = key.export_public_key("openssh").decode().split()
         print(f"HOSTKEY {public[0]} {public[1]}", flush=True)
     print(f"PORT {port}", flush=True)
@@ -94,4 +127,5 @@ if __name__ == "__main__":
     parser.add_argument("--rename-delay", type=float, default=0)
     parser.add_argument("--demo")
     parser.add_argument("--port", type=int, default=0)
+    parser.add_argument("--screens")
     asyncio.run(main(parser.parse_args()))
