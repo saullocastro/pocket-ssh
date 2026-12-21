@@ -50,14 +50,16 @@ bool isMouseReport(String data) => data.startsWith('\x1b[<') || data.startsWith(
 /// Whether [data] is the terminal answering a program's query by itself:
 /// device attributes (ESC [ ? … c), cursor position (ESC [ row ; col R),
 /// status (ESC [ 0 n), window size (ESC [ 8 ; rows ; cols t, and the other
-/// window reports ending in t), or an OSC or DCS reply.
+/// window reports ending in t), or an OSC or DCS reply (ended by ST or BEL:
+/// Alt+] and Alt+P alone are ESC ] and ESC P).
 bool isAutomaticReply(String data) =>
     RegExp(r'^\x1b\[[?>]?[0-9;]*c$').hasMatch(data) ||
     RegExp(r'^\x1b\[[0-9]+;[0-9]+R$').hasMatch(data) ||
     RegExp(r'^\x1b\[[0-9;]+t$').hasMatch(data) ||
     data == '\x1b[0n' ||
-    data.startsWith('\x1b]') ||
-    data.startsWith('\x1bP');
+    ((data.startsWith('\x1b]') || data.startsWith('\x1bP')) &&
+        data.length > 3 &&
+        (data.endsWith('\x1b\\') || data.endsWith('\x07')));
 
 /// Whether [data] is a mouse report, a bracketed paste or an automatic reply
 /// rather than something typed: sticky Ctrl and Alt must leave those alone.

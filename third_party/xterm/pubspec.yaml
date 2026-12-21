@@ -1,5 +1,5 @@
 # xterm.dart 4.0.0 at upstream commit d35ba2cc72d0b89b0fd19af69d57df2c02f26a16
-# (https://github.com/TerminalStudio/xterm.dart), with the change described
+# (https://github.com/TerminalStudio/xterm.dart), with the changes described
 # in README.md. MIT licence: see LICENSE.
 name: xterm
 description: xterm.dart is a fast and fully-featured terminal emulator for Flutter applications, with support for mobile and desktop platforms.

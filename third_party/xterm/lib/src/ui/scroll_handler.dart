@@ -76,6 +76,11 @@ class _TerminalScrollGestureHandlerState
   void _onTerminalUpdated() {
     if (isAltBuffer != widget.terminal.isUsingAltBuffer) {
       isAltBuffer = widget.terminal.isUsingAltBuffer;
+      // Pocket SSH: the scroll view is made anew, at offset 0, each time the
+      // alternate screen comes on. Upstream kept the last offset of the one
+      // before, so the first swipe after re-entering zellij or vim sent that
+      // many wheel events the wrong way.
+      lastLineOffset = 0;
       setState(() {});
     }
   }

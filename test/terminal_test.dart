@@ -341,6 +341,33 @@ void main() {
     await close(tester);
   }, skip: python == null);
 
+  testWidgets('the first swipe after re-entering a full-screen program scrolls the right way', (tester) async {
+    await open(tester, 'mouse');
+    final center = tester.getCenter(terminal());
+    // Scroll a long way down (finger up), as through a long agent session.
+    for (var i = 0; i < 4; i++) {
+      await slowSwipe(tester, center, const Offset(0, -500));
+    }
+    await settle(tester);
+    expect(wheel.allMatches(sent('mouse')), isNotEmpty);
+
+    // The program leaves the alternate screen and comes back (zellij
+    // detached and attached again, vim quit and reopened).
+    final t = tester.widget<TouchTerminal>(terminal()).terminal;
+    t.write('\x1b[?1049l'); // back in the shell for a while
+    await tester.pumpAndSettle();
+    t.write('\x1b[?1049h\x1b[?1000h\x1b[?1006h');
+    await tester.pumpAndSettle();
+    input.clear();
+    await slowSwipe(tester, center, Offset(0, lineHeight() * 4)); // a few lines up
+    await settle(tester);
+    final events = wheel.allMatches(sent('mouse')).map((m) => m.group(1)).toList();
+    expect(events, isNotEmpty);
+    expect(events, everyElement('64'), reason: 'wheel up only: $events');
+    expect(events.length, lessThanOrEqualTo(2), reason: 'a step or two, not a burst of the old offset');
+    await close(tester);
+  }, skip: python == null);
+
   testWidgets('swipes still scroll the program after the terminal is rebuilt', (tester) async {
     await open(tester, 'mouse');
     final center = tester.getCenter(terminal());
@@ -533,6 +560,16 @@ void main() {
     expect(sideways().pixels, 0, reason: 'back to the prompt, at the left');
     await settle(tester);
     expect(sent('wide'), 'x');
+
+    // A paste (here bracketed, as in Claude Code or a shell) also brings the
+    // view back to the cursor.
+    await slowSwipe(tester, tester.getCenter(terminal()), const Offset(-300, 0));
+    expect(sideways().pixels, greaterThan(250));
+    final t = tester.widget<TouchTerminal>(terminal()).terminal;
+    t.write('\x1b[?2004h');
+    t.paste('hi');
+    await tester.pump();
+    expect(sideways().pixels, 0, reason: 'a paste pans back to the cursor');
     await close(tester);
   }, skip: python == null);
 
@@ -625,7 +662,7 @@ void main() {
       expect(isAutomaticReply(reply), isTrue, reason: reply);
       expect(isTerminalReport(reply), isTrue, reason: reply);
     }
-    for (final typed in ['a', '\x1b[A', '\x1b[3~', '\r', '\x1bOR']) {
+    for (final typed in ['a', '\x1b[A', '\x1b[3~', '\r', '\x1bOR', '\x1bP', '\x1b]']) { // Alt+P, Alt+]
       expect(isAutomaticReply(typed), isFalse, reason: typed);
       expect(isTerminalReport(typed), isFalse, reason: typed);
     }
