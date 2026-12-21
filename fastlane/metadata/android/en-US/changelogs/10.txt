@@ -1,0 +1,1 @@
+1.6.2: messages put back in the compose bar after a connection drops are exactly the ones the server hadn't confirmed: no lost or repeated messages when you send several quickly. In split screen, a dead connection reconnects by itself. Text inserted without Enter that is put back comes with a note that it may still be on the program's input line.
