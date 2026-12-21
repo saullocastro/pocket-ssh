@@ -341,30 +341,53 @@ void main() {
     await close(tester);
   }, skip: python == null);
 
-  testWidgets('the first swipe after re-entering a full-screen program scrolls the right way', (tester) async {
+  testWidgets('the first swipe after re-entering a program or a pinch scrolls a step, the right way', (tester) async {
     await open(tester, 'mouse');
     final center = tester.getCenter(terminal());
-    // Scroll a long way down (finger up), as through a long agent session.
-    for (var i = 0; i < 4; i++) {
-      await slowSwipe(tester, center, const Offset(0, -500));
+    final t = tester.widget<TouchTerminal>(terminal()).terminal;
+
+    /// Scrolls a long way down (finger up), as through a long agent session,
+    /// then [change]s something, then swipes a few lines up: that must send
+    /// a wheel-up step or two, not a burst left from before.
+    Future<void> check(String what, Future<void> Function() change) async {
+      for (var i = 0; i < 4; i++) {
+        await slowSwipe(tester, center, const Offset(0, -500));
+      }
+      await settle(tester);
+      expect(wheel.allMatches(sent('mouse')), isNotEmpty);
+      await change();
+      input.clear();
+      await slowSwipe(tester, center, Offset(0, lineHeight() * 4)); // a few lines up
+      await settle(tester);
+      final events = wheel.allMatches(sent('mouse')).map((m) => m.group(1)).toList();
+      expect(events, isNotEmpty, reason: what);
+      expect(events, everyElement('64'), reason: '$what: wheel up only: $events');
+      expect(events.length, lessThanOrEqualTo(2), reason: '$what: a step or two, not a burst: $events');
     }
-    await settle(tester);
-    expect(wheel.allMatches(sent('mouse')), isNotEmpty);
 
     // The program leaves the alternate screen and comes back (zellij
     // detached and attached again, vim quit and reopened).
-    final t = tester.widget<TouchTerminal>(terminal()).terminal;
-    t.write('\x1b[?1049l'); // back in the shell for a while
-    await tester.pumpAndSettle();
-    t.write('\x1b[?1049h\x1b[?1000h\x1b[?1006h');
-    await tester.pumpAndSettle();
-    input.clear();
-    await slowSwipe(tester, center, Offset(0, lineHeight() * 4)); // a few lines up
-    await settle(tester);
-    final events = wheel.allMatches(sent('mouse')).map((m) => m.group(1)).toList();
-    expect(events, isNotEmpty);
-    expect(events, everyElement('64'), reason: 'wheel up only: $events');
-    expect(events.length, lessThanOrEqualTo(2), reason: 'a step or two, not a burst of the old offset');
+    await check('after re-entering', () async {
+      t.write('\x1b[?1049l'); // back in the shell for a while
+      await tester.pumpAndSettle();
+      t.write('\x1b[?1049h\x1b[?1000h\x1b[?1006h');
+      await tester.pumpAndSettle();
+    });
+    // The same, both arriving before the next frame (a burst after a stall).
+    await check('after re-entering within one frame', () async {
+      t.write('\x1b[?1049l');
+      t.write('\x1b[?1049h\x1b[?1000h\x1b[?1006h');
+      await tester.pumpAndSettle();
+    });
+    // A pinch to a smaller and to a larger font.
+    for (final size in [10.0, 24.0]) {
+      await check('after a pinch to $size pt', () async {
+        tester.widget<TouchTerminal>(terminal()).onFontSize(size);
+        await tester.pumpAndSettle();
+        await settle(tester);
+        expect(tester.widget<TouchTerminal>(terminal()).fontSize, size);
+      });
+    }
     await close(tester);
   }, skip: python == null);
 

@@ -42,9 +42,20 @@ class _TerminalScrollGestureHandlerState
   /// widget does nothing.
   var isAltBuffer = false;
 
-  /// The variable that tracks the line offset in last scroll event. Used to
+  /// The scroll view's offset in pixels at the last scroll event. Used to
   /// determine how many the scroll events should be sent to the terminal.
-  var lastLineOffset = 0;
+  ///
+  /// Pocket SSH: kept in pixels and turned into lines with the current line
+  /// height on each event. Upstream kept a line count, so after a font size
+  /// change (a pinch) the next swipe compared lines of two heights and sent
+  /// a burst of wheel events, often the wrong way.
+  var lastOffset = 0.0;
+
+  /// Pocket SSH: counts the switches between the screens, to key the scroll
+  /// view so that it starts anew, at offset 0 like [lastOffset], on each
+  /// entry into the alternate screen, even if a program leaves and comes
+  /// back before a frame is built (both in one burst from the network).
+  var _switches = 0;
 
   /// This variable tracks the last offset where the scroll gesture started.
   /// Used to calculate the cell offset of the terminal mouse event.
@@ -80,7 +91,8 @@ class _TerminalScrollGestureHandlerState
       // alternate screen comes on. Upstream kept the last offset of the one
       // before, so the first swipe after re-entering zellij or vim sent that
       // many wheel events the wrong way.
-      lastLineOffset = 0;
+      lastOffset = 0;
+      _switches++;
       setState(() {});
     }
   }
@@ -105,15 +117,13 @@ class _TerminalScrollGestureHandlerState
   }
 
   void _onScroll(double offset) {
-    final currentLineOffset = offset ~/ widget.getLineHeight();
-
-    final delta = currentLineOffset - lastLineOffset;
+    final lineHeight = widget.getLineHeight();
+    final delta = (offset / lineHeight).floor() - (lastOffset / lineHeight).floor();
+    lastOffset = offset;
 
     for (var i = 0; i < delta.abs(); i++) {
       _sendScrollEvent(delta < 0);
     }
-
-    lastLineOffset = currentLineOffset;
   }
 
   @override
@@ -130,6 +140,7 @@ class _TerminalScrollGestureHandlerState
         lastPointerPosition = event.position;
       },
       child: InfiniteScrollView(
+        key: ValueKey(_switches),
         onScroll: _onScroll,
         child: widget.child,
       ),
