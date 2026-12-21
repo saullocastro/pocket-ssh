@@ -569,11 +569,9 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
       _stopCountdown();
       _retries = 0;
       _connect();
-    } else if (_status == _Status.connecting) {
-      // An attempt started just before the app went away may have been
-      // stuck there: if it has been a while, a new one.
-      reconnect();
-    } else if (_status == _Status.connected && _allTransfers == 0) {
+    } else if (_status == _Status.connecting && !wasVisible) {
+      _checkAttempt();
+    } else if (_status == _Status.connected && _allTransfers == 0 && !_pinging) {
       // Not during a file transfer (in any session: they share the link):
       // the ping would queue behind the file's data and time out on a slow
       // link, killing a healthy transfer. A dead connection makes the
@@ -584,6 +582,23 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     }
     _syncWakelock();
   }
+
+  /// Back on screen while a connection attempt is under way: one that
+  /// started before the app went away may have hung there (the network
+  /// changed meanwhile). If nothing comes from the server for a few seconds
+  /// more, and it has been going for a while ([reconnect]'s rule), a new
+  /// one. One that is only slow keeps hearing from the server.
+  void _checkAttempt() {
+    final gen = _generation;
+    final heard = _heard;
+    _attemptCheck?.cancel();
+    _attemptCheck = Timer(const Duration(seconds: 5), () {
+      if (!mounted || gen != _generation || _status != _Status.connecting || _heard != heard) return;
+      reconnect();
+    });
+  }
+
+  Timer? _attemptCheck;
 
   /// Turns the platform's keep-screen-on flag on or off to match the
   /// current state. Called whenever the status, the app's foreground state
@@ -743,7 +758,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
       // Gone to the background meanwhile (the system may have held the
       // reply: checked on coming back), or a transfer started (its data
       // may hold the reply up).
-      if (heartbeat && (!_visible || _transfers > 0)) return;
+      if (!_visible || (heartbeat && _transfers > 0)) return;
       client.close();
       _retries = 0;
       _onClosed(gen, reason);
@@ -784,6 +799,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     _composeFocus.dispose();
     _allTransfers -= _transfers;
     _transfers = 0;
+    _attemptCheck?.cancel();
     _generation++;
     _stopLoginTimers();
     _stopHeartbeat();

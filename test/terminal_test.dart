@@ -1143,6 +1143,7 @@ void main() {
     p.drop();
     await overTime(tester, () => screenText(s).contains('Press Enter or tap ⟳ to reconnect.'), seconds: 200);
     expect(s.status, SessionStatus.closed, reason: 'the retries ran out');
+    expect(screenText(s), contains('Reconnecting in 30 s'), reason: 'they ran while another app had the focus');
     await tester.runAsync(() => p.mode('ok'));
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await overTime(tester, () => s.status == SessionStatus.connected, seconds: 10);
@@ -1163,8 +1164,61 @@ void main() {
     await tester.pump(const Duration(seconds: 11));
     await tester.runAsync(() => p.mode('ok'));
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    // Nothing from the server for 5 s more: a new attempt.
+    await tester.pump(const Duration(seconds: 6));
     await until(tester, () => s.status == SessionStatus.connected); // under 5 s of the app's time
     expect(s.status, SessionStatus.connected, reason: 'not left to the 30 s login timeout');
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  int attempts(OpenSession s) => 'Connecting to'.allMatches(screenText(s)).length;
+
+  testWidgets('a slow login is not started again on getting the focus back', (tester) async {
+    final p = await proxy(tester);
+    final sessions = await home(tester);
+    final s = await throughProxy(tester, sessions, p.port);
+    await tester.runAsync(() => p.mode('hole')); // a login that takes its time
+    p.drop();
+    await overTime(tester, () => s.status == SessionStatus.connecting, seconds: 10);
+    await tester.pump(const Duration(seconds: 11));
+    await settle(tester);
+    final before = attempts(s);
+    // The notification shade pulled down and closed meanwhile.
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pump();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump(const Duration(seconds: 6));
+    await settle(tester);
+    expect(s.status, SessionStatus.connecting);
+    expect(attempts(s), before, reason: 'the attempt goes on');
+    await tester.runAsync(() => p.mode('ok'));
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('back on screen, a login still hearing from the server is not started again', (tester) async {
+    final p = await proxy(tester);
+    final sessions = await home(tester);
+    final s = await throughProxy(tester, sessions, p.port);
+    // A weak signal: the server's answers are held up.
+    await tester.runAsync(() => p.mode('downhold'));
+    p.drop();
+    await overTime(tester, () => s.status == SessionStatus.connecting, seconds: 10);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await tester.pump(const Duration(seconds: 11));
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    final before = attempts(s);
+    // Some of them come in just after: the login is moving, slowly.
+    await tester.runAsync(() async {
+      await p.mode('ok');
+      await p.mode('stall');
+    });
+    await settle(tester);
+    await tester.pump(const Duration(seconds: 6));
+    await settle(tester);
+    expect(s.status, SessionStatus.connecting);
+    expect(attempts(s), before, reason: 'the server was heard from: not started again');
+    await tester.runAsync(() => p.mode('ok'));
     await closeHome(tester, sessions);
   }, skip: python == null);
 
