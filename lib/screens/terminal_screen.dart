@@ -552,22 +552,35 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
       _syncWakelock();
       return;
     }
-    if (wasVisible) {
-      // Between focused and not, still on screen: nothing was missed.
+    if (wasVisible && state != AppLifecycleState.resumed) {
+      // Another app took the focus, this one still on screen (split
+      // screen, the notification shade): nothing to pick up yet.
       _syncWakelock();
       return;
     }
-    // Phones often drop the connection while the app is in the background
-    // (iOS always does after a while). Pick up where we left off.
+    // Back on screen, or back in focus (from Control Center, the
+    // notification shade, the app switcher, the other app in split
+    // screen): the network may have changed meanwhile (the connection
+    // dropped in the background, as iOS always does after a while; Wi-Fi
+    // turned off). Pick up where we left off.
     if (_status == _Status.closed && _canAutoReconnect) {
+      // Now, not after a retry's countdown, nor never if they ran out.
+      _retryTimer?.cancel();
+      _stopCountdown();
       _retries = 0;
       _connect();
+    } else if (_status == _Status.connecting) {
+      // An attempt started just before the app went away may have been
+      // stuck there: if it has been a while, a new one.
+      reconnect();
     } else if (_status == _Status.connected && _allTransfers == 0) {
       // Not during a file transfer (in any session: they share the link):
       // the ping would queue behind the file's data and time out on a slow
       // link, killing a healthy transfer. A dead connection makes the
       // transfer fail by itself.
-      _checkAlive('The connection was lost while the app was in the background.');
+      _checkAlive(wasVisible
+          ? 'The server stopped answering.'
+          : 'The connection was lost while the app was in the background.');
     }
     _syncWakelock();
   }
@@ -1263,10 +1276,26 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     // Text inserted without Enter that did arrive is still on the
     // program's input line (zellij keeps it): sending it again would
     // double it.
-    _snack(insertedOnly ? '$message Text inserted without Enter may also still be on the program\'s input line.' : message);
+    _snack(insertedOnly ? '$message Text inserted without Enter may also still be on the program\'s input line.' : message,
+        seconds: 6);
   }
 
+  /// A message is on its way (its Enter follows the text shortly).
+  bool _sending = false;
+
   Future<void> _sendCompose({bool enter = true}) async {
+    // Not two at once: the second's text would go out before the first's
+    // Enter, joining them on one line. It stays in the compose bar.
+    if (_sending) return;
+    _sending = true;
+    try {
+      await _send(enter: enter);
+    } finally {
+      _sending = false;
+    }
+  }
+
+  Future<void> _send({required bool enter}) async {
     final text = _compose.text.replaceAll('\r\n', '\n');
     if (_session == null) {
       // The text stays, to send once connected.

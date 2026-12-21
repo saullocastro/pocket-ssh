@@ -5,8 +5,10 @@ Newest first. Each `## X.Y.Z (date)` section becomes the notes of the GitHub Rel
 ## 1.6.2 (2026-12-21)
 
 - **Messages put back after a drop are exactly the ones the server hadn't confirmed.** Each message from the compose bar is now confirmed on its own. Before, a confirmation for one message could arrive just as you sent the next and count for both, so the next one wasn't put back if the connection then died; or a message that had arrived came back with a later one, and sending them again repeated it.
-- **In split screen, a dead connection is reconnected by itself** while the app is on screen with another app focused. Before, it waited until you touched the app.
-- Text inserted without Enter (a long press on Send) that is put back after a drop comes with a note: if it did arrive, it may still be on the program's input line, so sending it again would double it.
+- **In split screen, a dead connection is reconnected by itself** while the app is on screen with another app focused. Before, it waited until you touched the app. Focusing the app again (or coming back from Control Center, the notification shade or the app switcher) checks the connection at once, and reconnects at once if it is down, even after the automatic retries ran out.
+- Coming back to the app while a connection attempt that started just before you left has been hanging for more than 10 s starts a new one, instead of waiting out the 30 s login timeout.
+- Tapping Send again while a message is still going out (its Enter follows the text a moment later) leaves the second message in the compose bar, instead of joining both on one line.
+- Text inserted without Enter (a long press on Send) that is put back after a drop comes with a note: if it did arrive, it may still be on the program's input line, so sending it again would double it. The message about put-back text stays up long enough to read.
 - Leaving a terminal no longer says your message is back in the compose bar you are leaving.
 
 ## 1.6.1 (2026-12-21)
