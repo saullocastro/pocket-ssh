@@ -1,0 +1,1 @@
+1.4.0: the app has its own icon (also as an Android 13 themed icon). Releases are now signed with one stable key, so later updates install over this version. Coming from an earlier APK: uninstall it once first (re-add your hosts afterwards).

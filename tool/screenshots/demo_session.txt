@@ -1,0 +1,21 @@
+\e[2J\e[HLast login: Sat Dec 19 21:04 from 10.0.0.12
+\e[1;32mme@lab\e[0m:\e[1;34m~\e[0m$ cd studies/buckling
+\e[1;32mme@lab\e[0m:\e[1;34m~/studies/buckling\e[0m$ ls
+config.yaml  notes.md  \e[1;34mresults\e[0m  \e[1;32mrun_study.py\e[0m
+\e[1;32mme@lab\e[0m:\e[1;34m~/studies/buckling\e[0m$ ./run_study.py
+Loading config.yaml: 48 cases, 4 workers
+\e[90m21:06\e[0m case 01/48  P_cr 12.41 kN  \e[32mok\e[0m
+\e[90m21:06\e[0m case 02/48  P_cr 13.97 kN  \e[32mok\e[0m
+\e[90m21:07\e[0m case 03/48  P_cr 15.62 kN  \e[32mok\e[0m
+\e[90m21:07\e[0m case 04/48  P_cr 17.38 kN  \e[32mok\e[0m
+\e[90m21:08\e[0m case 05/48  P_cr 19.21 kN  \e[33mslow\e[0m
+\e[90m21:09\e[0m case 06/48  P_cr 21.15 kN  \e[32mok\e[0m
+\e[90m21:10\e[0m case 07/48  P_cr 23.18 kN  \e[32mok\e[0m
+\e[90m21:11\e[0m case 08/48  P_cr 25.30 kN  \e[32mok\e[0m
+\e[90m21:11\e[0m case 09/48  P_cr 27.52 kN  \e[32mok\e[0m
+\e[90m21:12\e[0m case 10/48  P_cr 29.83 kN  \e[32mok\e[0m
+\e[90m21:13\e[0m case 11/48  P_cr 32.24 kN  \e[32mok\e[0m
+\e[90m21:13\e[0m case 12/48  P_cr 34.74 kN  \e[32mok\e[0m
+
+\e[1mProgress\e[0m \e[32m██████\e[90m██████████████████\e[0m 12/48
+ETA 23 min. Writing results/summary.md

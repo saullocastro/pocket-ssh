@@ -41,8 +41,49 @@ def main() -> None:
             count=1,
         )
     text = re.sub(r'android:label="[^"]*"', f'android:label="{APP_NAME}"', text, count=1)
+    # Keep the (encrypted) hosts and keys out of Google backups: the key
+    # that decrypts them stays in this phone's Keystore anyway.
+    if "android:allowBackup" not in text:
+        text = text.replace("<application", '<application\n        android:allowBackup="false"', 1)
     manifest.write_text(text, encoding="utf-8")
     print("Patched", manifest.relative_to(ROOT))
+
+    # Android release signing: a stable key from the environment (the CI
+    # secrets), so an update installs over the previous version. Without it,
+    # the debug key of the machine that builds (a new one on each CI run).
+    # POCKET_SSH_UNSIGNED leaves the APK unsigned, for F-Droid to sign.
+    gradle = ROOT / "android/app/build.gradle.kts"
+    text = gradle.read_text(encoding="utf-8")
+    if "POCKET_SSH_KEYSTORE" not in text:
+        debug = 'signingConfig = signingConfigs.getByName("debug")'
+        if text.count(debug) != 1 or text.count("\n    buildTypes {") != 1:
+            sys.exit(f"Unexpected {gradle.relative_to(ROOT)}: update the signing patch in setup_platforms.py")
+        text = text.replace(
+            "\n    buildTypes {",
+            """
+    signingConfigs {
+        create("release") {
+            System.getenv("POCKET_SSH_KEYSTORE")?.let {
+                storeFile = file(it)
+                storePassword = System.getenv("POCKET_SSH_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("POCKET_SSH_KEY_ALIAS")
+                keyPassword = System.getenv("POCKET_SSH_KEY_PASSWORD")
+            }
+        }
+    }
+
+    buildTypes {""",
+        )
+        text = text.replace(
+            debug,
+            """signingConfig = when {
+                System.getenv("POCKET_SSH_KEYSTORE") != null -> signingConfigs.getByName("release")
+                System.getenv("POCKET_SSH_UNSIGNED") != null -> null
+                else -> signingConfigs.getByName("debug")
+            }""",
+        )
+        gradle.write_text(text, encoding="utf-8")
+        print("Patched", gradle.relative_to(ROOT))
 
     # iOS: display name, and the message shown when iOS asks for permission to
     # reach devices on the local network (e.g. a server at 192.168.x.x).
@@ -59,6 +100,10 @@ def main() -> None:
     with plist_path.open("wb") as f:
         plistlib.dump(plist, f)
     print("Patched", plist_path.relative_to(ROOT))
+
+    # The app icon, from assets/icon (settings in pubspec.yaml).
+    dart = pathlib.Path(flutter).resolve().parent / "dart"
+    subprocess.run([str(dart), "run", "flutter_launcher_icons"], cwd=ROOT, check=True)
 
     print("\nDone. Next: flutter pub get, then flutter run (or flutter build apk).")
 

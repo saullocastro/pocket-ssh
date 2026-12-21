@@ -1,0 +1,1 @@
+Free SSH terminal for long sessions: reconnects, compose bar, files over SFTP

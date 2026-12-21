@@ -29,6 +29,7 @@ Built on [dartssh2](https://pub.dev/packages/dartssh2) (a pure-Dart SSH client) 
 Download `pocket-ssh.apk` from the [latest release](https://github.com/saullocastro/pocket-ssh/releases/latest) ([direct link](https://github.com/saullocastro/pocket-ssh/releases/latest/download/pocket-ssh.apk)).
 Every push to `main` also builds an APK in GitHub Actions: open **Actions → Build → latest run → Artifacts → pocket-ssh-android**.
 Open the APK on your phone. Android asks you to allow installs from that source.
+Releases from 1.4.0 on are signed with one key, so each new version installs over the previous one and keeps your hosts. An APK from 1.3.1 or earlier was signed with a different, throwaway key each time: uninstall it once before installing 1.4.0 (then add your hosts again).
 
 ### iPhone
 Apple only allows apps that are signed. These are the free ways to sign it:
@@ -94,9 +95,11 @@ The use this app was designed around is checking in on Claude agents running in 
 
 ## Publishing (optional)
 
-- **Google Play**: one-time $25 fee. Change the application ID (`io.github.saullocastro.pocket_ssh`) if you want, set up a release signing key ([guide](https://docs.flutter.dev/deployment/android)) and upload with `flutter build appbundle`.
+The store listing is ready in `fastlane/metadata/android/en-US/`: title, short and full description, icon, feature graphic, five screenshots and a changelog per version code. F-Droid and Google Play both read this layout. The privacy policy is [PRIVACY.md](PRIVACY.md).
+
+- **F-Droid**: free, and the app has no proprietary dependencies. A draft build recipe is in `tool/fdroid/`; its header says how to submit it to [fdroiddata](https://gitlab.com/fdroid/fdroiddata). F-Droid builds the app from source and signs it with its own key.
+- **Google Play**: one-time $25 developer fee. Build an app bundle with `flutter build appbundle` (signed with the release key, see *Releasing*), upload it with the listing above, and link PRIVACY.md as the privacy policy. With Play App Signing, Google signs the app with its own key unless you give it this release key; with Google's own key, installs from Play and the GitHub APK can't update each other.
 - **App Store**: $99/year Apple Developer Program ([guide](https://docs.flutter.dev/deployment/ios)).
-- **F-Droid**: free. The app has no proprietary dependencies.
 
 ## Project layout
 
@@ -114,7 +117,12 @@ lib/
   services/remote_files.dart    SFTP operations, paths, progress
   widgets/extra_keys.dart       Esc/Tab/Ctrl/Alt/arrows row
   version.dart                  version shown in the About dialog
-tool/setup_platforms.py         creates android/ and ios/
+tool/setup_platforms.py         creates android/ and ios/, with the icon and signing setup
+tool/make_icon.py               draws the icon and store graphics (assets/icon, fastlane/)
+tool/screenshots/               renders the store screenshots from the real screens
+tool/fdroid/                    draft F-Droid build recipe
+tool/release-cert-sha256.txt    the release signing certificate's SHA-256
+fastlane/metadata/android/      store listing (F-Droid, Google Play)
 tool/release_notes.py           release notes from CHANGELOG.md
 .github/workflows/build.yml     CI: tests, APK, unsigned IPA, releases
 CHANGELOG.md                    what changed in each version
@@ -122,7 +130,9 @@ CHANGELOG.md                    what changed in each version
 
 ### Releasing
 A version bump on `main` is the release. Bump `version:` in `pubspec.yaml`, `lib/version.dart` and `CITATION.cff`, add a `## X.Y.Z (date)` section at the top of `CHANGELOG.md`, and push to `main` (a test checks that these agree).
-CI then builds both apps, creates the tag `vX.Y.Z` and publishes the GitHub Release with `pocket-ssh.apk`, `pocket-ssh-unsigned.ipa` and `SHA256SUMS.txt`.
+CI then builds both apps, creates the tag `vX.Y.Z` and publishes the GitHub Release with `pocket-ssh.apk`, `pocket-ssh-unsigned.ipa` and `SHA256SUMS.txt`. For a new version code, also add `fastlane/metadata/android/en-US/changelogs/<code>.txt` (at most 500 characters).
+
+The APK is signed with the release key, which lives only in the repository's Actions secrets: `ANDROID_KEYSTORE_BASE64` (the PKCS12 keystore, base64), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`. CI uses the key only for release builds, refuses to release without it, and checks that the APK's certificate matches `tool/release-cert-sha256.txt`. Keep a backup of the key outside GitHub: secrets can't be read back, and without the key, updates can't install over the released app. Other builds (pushes, pull requests, manual runs) sign with a throwaway key, so their APKs don't install over the released app.
 
 ## Authors
 
