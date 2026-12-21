@@ -900,7 +900,7 @@ void main() {
       expect(lastDelay(), '2', reason: 'drop ${i + 1} retried as soon as the first');
       // The 2 s wait passes in fake time; the login itself takes real time,
       // which a busy machine can stretch past a few fake seconds.
-      await overTime(tester, () => s.status != SessionStatus.closed, seconds: 5);
+      await overTime(tester, () => s.status != SessionStatus.reconnecting, seconds: 5);
       await until(tester, () => s.status == SessionStatus.connected);
       expect(s.status, SessionStatus.connected, reason: 'drop ${i + 1}');
     }
