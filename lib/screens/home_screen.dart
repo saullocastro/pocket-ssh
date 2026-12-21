@@ -85,12 +85,16 @@ class _HomeScreenState extends State<HomeScreen> {
               MediaQuery(
                 key: ValueKey(s.id),
                 data: identical(s, current) ? media : _withoutKeyboard(media),
-                child: TerminalScreen(
-                  key: s.key,
-                  host: s.host,
-                  openFiles: s.openFiles,
-                  session: s,
-                  active: identical(s, current),
+                // Its own messages: they stay with it, not on the list or
+                // another session.
+                child: ScaffoldMessenger(
+                  child: TerminalScreen(
+                    key: s.key,
+                    host: s.host,
+                    openFiles: s.openFiles,
+                    session: s,
+                    active: identical(s, current),
+                  ),
                 ),
               ),
           ],

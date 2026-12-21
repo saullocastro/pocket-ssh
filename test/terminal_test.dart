@@ -595,6 +595,59 @@ void main() {
     await closeHome(tester, sessions);
   }, skip: python == null);
 
+  testWidgets('Files from the menu give the focus back to the compose bar being written in', (tester) async {
+    final sessions = await home(tester);
+    await openSession(tester, sessions, 'shell');
+    await tester.tap(find.byTooltip('Compose bar').hitTestable());
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Hide keyboard').hitTestable(), findsOneWidget, reason: 'writing in the compose bar');
+    await tester.tap(find.byTooltip('More').hitTestable());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Files (SFTP)'));
+    await tester.pump();
+    await until(tester, () => find.text('Upload').evaluate().isNotEmpty);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(terminalFocused(), isFalse);
+    expect(find.byTooltip('Hide keyboard').hitTestable(), findsOneWidget, reason: 'back in the compose bar, keyboard up');
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets("a session's messages stay with it", (tester) async {
+    final sessions = await home(tester);
+    final a = await openSession(tester, sessions, 'shell');
+    await tester.tap(find.byTooltip('More').hitTestable());
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(CheckedPopupMenuItem<String>, 'Keep screen on').hitTestable());
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.textContaining('The screen stays on').hitTestable(), findsOneWidget);
+    sessions.showList();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.textContaining('The screen stays on').hitTestable(), findsNothing, reason: 'not on the host list');
+    a.show();
+    await tester.pumpAndSettle();
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('Files asked for a login that failed do not open after a later one', (tester) async {
+    final sessions = await home(tester);
+    final good = hostFor('shell');
+    final a = sessions.open(good.copy(id: good.id)..port = 1, openFiles: true); // refused
+    await until(tester, () => a.status == SessionStatus.closed);
+    expect(a.status, SessionStatus.closed);
+    a.updateHost(good);
+    await tester.pump();
+    stateOf(a).reconnect();
+    await until(tester, () => a.status == SessionStatus.connected);
+    expect(a.status, SessionStatus.connected);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.byType(SftpScreen), findsNothing, reason: 'not popping up over the terminal later');
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
   testWidgets('a waiting mark from the bell stays when a question is dropped', (tester) async {
     final strict = await strictServer(tester);
     final sessions = await home(tester);

@@ -272,7 +272,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
         if (_onTop && !_composeFocus.hasFocus) _focusTerminal();
         if (_filesAfterLogin && _status == _Status.connected && _onTop) {
           _filesAfterLogin = false;
-          _openFiles();
+          _openFiles(focusTerminal: true);
         }
       });
     } else {
@@ -344,7 +344,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
       return;
     }
     if (_status == _Status.connected) {
-      _openFiles();
+      _openFiles(focusTerminal: true);
     } else {
       _filesAfterLogin = true;
       if (_status == _Status.closed) _connect();
@@ -481,10 +481,13 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
   late bool _filesAfterLogin = widget.openFiles;
   int _transfers = 0; // file transfers running in the Files screen
 
-  void _openFiles() {
-    // The focus Flutter gives back when Files is closed: the terminal's,
-    // unless the compose bar is being written in.
-    if (widget.active && !_composeFocus.hasFocus) _focusTerminal();
+  /// Opens the Files screen. Flutter gives the focus back, when it is
+  /// closed, to what had it in this screen. From the menu that is as it
+  /// was (the compose bar, say). Opened by itself ([focusTerminal]: after
+  /// the login, or on being shown), the terminal is given the focus first
+  /// so there is something to come back to.
+  void _openFiles({bool focusTerminal = false}) {
+    if (focusTerminal && widget.active && !_composeFocus.hasFocus) _focusTerminal();
     Navigator.of(context).push(MaterialPageRoute<void>(
       builder: (_) => SftpScreen(
         hostId: h.id,
@@ -642,12 +645,11 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
       // one is shown.
       if (_filesAfterLogin && widget.active) {
         _filesAfterLogin = false;
-        _openFiles();
-      }
-      // The focus, for a hardware keyboard; never the on-screen keyboard,
-      // and not while the Files screen covers the terminal or the compose
-      // bar is being written in.
-      if (_onTop && !_composeFocus.hasFocus) {
+        _openFiles(focusTerminal: true);
+      } else if (_onTop && !_composeFocus.hasFocus) {
+        // The focus, for a hardware keyboard; never the on-screen
+        // keyboard, and not while something covers the terminal or the
+        // compose bar is being written in.
         _focusTerminal();
       }
 
@@ -682,6 +684,9 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
 
   void _onClosed(int gen, String message, {bool error = false}) {
     if (gen != _generation || _status == _Status.closed) return;
+    // Files asked for a login that failed: not to pop up over the terminal
+    // after some later one.
+    if (_status == _Status.connecting) _filesAfterLogin = false;
     // A question still waiting is for a connection that is gone.
     _dropQuestion();
     _session = null;
@@ -722,6 +727,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
 
   void _disconnect() {
     _dropQuestion();
+    _filesAfterLogin = false;
     _userClosed = true;
     _retryTimer?.cancel();
     _stopCountdown();
@@ -857,7 +863,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
 
   void _onInput(String data) {
     if (_status == _Status.closed) {
-      if (data.contains('\r')) _connect();
+      if (data.contains('\r')) reconnect();
       return;
     }
     final session = _session;
@@ -1344,7 +1350,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
               IconButton(
                 tooltip: 'Reconnect',
                 icon: const Icon(Icons.refresh),
-                onPressed: _connect,
+                onPressed: reconnect,
               ),
             _toggle(
               tooltip: _composeOpen ? 'Close compose bar' : 'Compose bar',
