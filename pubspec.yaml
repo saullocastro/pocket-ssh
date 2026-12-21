@@ -1,7 +1,7 @@
 name: pocket_ssh
 description: A free SSH terminal for Android and iOS, in the spirit of PuTTY.
 publish_to: 'none'
-version: 1.5.0+7
+version: 1.6.0+8
 
 environment:
   sdk: '>=3.13.0 <4.0.0'
@@ -37,6 +37,8 @@ dev_dependencies:
   flutter_launcher_icons: ^0.14.4
   flutter_test:
     sdk: flutter
+  # Tests watch the keep-screen-on calls through a fake platform.
+  wakelock_plus_platform_interface: ^1.7.0
 
 flutter:
   uses-material-design: true

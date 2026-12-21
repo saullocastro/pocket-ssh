@@ -8,9 +8,14 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:pocket_ssh/models/host.dart';
+import 'package:pocket_ssh/screens/home_screen.dart';
 import 'package:pocket_ssh/screens/terminal_screen.dart';
+import 'package:pocket_ssh/services/sessions.dart';
+import 'package:pocket_ssh/services/store.dart';
 import 'package:pocket_ssh/theme.dart';
 import 'package:pocket_ssh/widgets/touch_terminal.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
+import 'package:wakelock_plus_platform_interface/wakelock_plus_platform_interface.dart';
 import 'package:xterm/xterm.dart';
 
 /// What the screens below show: a shell with a long scrollback, a program
@@ -29,6 +34,21 @@ final wheel = RegExp(r'\x1b\[<(64|65);\d+;\d+M');
 /// A left-button press or release (SGR).
 final press = RegExp(r'\x1b\[<0;\d+;\d+M');
 final release = RegExp(r'\x1b\[<0;\d+;\d+m');
+
+/// Records what the app asks of the platform's keep-screen-on flag.
+class FakeWakelock extends WakelockPlusPlatformInterface {
+  bool on = false;
+  final calls = <bool>[];
+
+  @override
+  Future<void> toggle({required bool enable}) async {
+    on = enable;
+    calls.add(enable);
+  }
+
+  @override
+  Future<bool> get enabled async => on;
+}
 
 /// The terminal screen against a local SSH server; runs when
 /// POCKET_SSH_TEST_PYTHON names a Python that has asyncssh.
@@ -176,6 +196,154 @@ void main() {
     await g.up();
     await tester.pumpAndSettle();
   }
+
+  // ------------------------------------------------------- several sessions
+
+  /// The app's home (host list and sessions) on a phone-sized screen.
+  Future<Sessions> home(WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1080, 2400);
+    tester.view.devicePixelRatio = 2.625;
+    addTearDown(tester.view.reset);
+    final sessions = Sessions();
+    await tester.pumpWidget(MaterialApp(home: HomeScreen(sessions: sessions)));
+    await settle(tester, rounds: 2);
+    return sessions;
+  }
+
+  Host hostFor(String user, {bool keepScreenOn = false}) =>
+      Host(id: 'h-$user', hostname: '127.0.0.1', port: port, username: user, password: 'pw', keepScreenOn: keepScreenOn);
+
+  /// Opens a session to [user] and waits for the login.
+  Future<OpenSession> openSession(WidgetTester tester, Sessions sessions, String user, {bool keepScreenOn = false}) async {
+    final s = sessions.open(hostFor(user, keepScreenOn: keepScreenOn));
+    for (var i = 0; i < 100 && s.status != SessionStatus.connected; i++) {
+      await settle(tester, rounds: 1);
+    }
+    expect(s.status, SessionStatus.connected, reason: '$user logged in');
+    await settle(tester);
+    return s;
+  }
+
+  /// The terminal of [session], on screen or not.
+  Terminal terminalOf(OpenSession session) => (session.key.currentState! as TerminalScreenState).terminal;
+
+  Future<void> closeHome(WidgetTester tester, Sessions sessions) async {
+    sessions.closeAll();
+    await tester.pumpAndSettle();
+    await settle(tester, rounds: 3);
+    await tester.pumpWidget(const SizedBox());
+  }
+
+  testWidgets('several sessions stay open; each gets only its own typing; Back goes to the list', (tester) async {
+    await Store.saveHosts([hostFor('shell')]);
+    final sessions = await home(tester);
+    final a = await openSession(tester, sessions, 'shell');
+
+    // Back: to the list, the session still open there.
+    await tester.tap(find.byTooltip('Hosts and sessions').hitTestable());
+    await tester.pumpAndSettle();
+    expect(sessions.current, isNull);
+    expect(find.text('Open sessions'), findsOneWidget);
+    expect(a.status, SessionStatus.connected);
+
+    // Tapping the host again goes back to its session, not a second one.
+    await tester.tap(find.textContaining('· open').hitTestable());
+    await tester.pumpAndSettle();
+    expect(sessions.length, 1);
+    expect(sessions.current, a);
+    sessions.showList();
+    await tester.pumpAndSettle();
+
+    final b = await openSession(tester, sessions, 'wide');
+    expect(sessions.current, b);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyX);
+    await settle(tester);
+    expect(sent('wide'), 'x');
+    expect(sent('shell'), isNot(contains('x')), reason: 'typing goes to the session on screen only');
+
+    // The switcher (on screen once two are open) goes back to the first.
+    await tester.tap(find.byTooltip('Sessions').hitTestable());
+    await tester.pumpAndSettle();
+    await tester.tap(find.descendant(of: find.byType(BottomSheet), matching: find.text(a.title)));
+    await tester.pumpAndSettle();
+    expect(sessions.current, a);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyY);
+    await settle(tester);
+    expect(sent('shell'), contains('y'));
+    expect(sent('wide'), 'x', reason: 'nothing more for the session in the background');
+    expect(b.status, SessionStatus.connected, reason: 'still connected in the background');
+
+    // The bell in the background marks that session, until it is shown.
+    terminalOf(b).write('\x07');
+    await tester.pump();
+    expect(b.attention, isTrue);
+    expect(find.byTooltip('Sessions (one is waiting for you)').hitTestable(), findsOneWidget);
+    terminalOf(a).write('\x07');
+    await tester.pump();
+    expect(a.attention, isFalse, reason: 'the session on screen is being looked at');
+    b.show();
+    await tester.pumpAndSettle();
+    expect(b.attention, isFalse);
+
+    // Close session, from the menu.
+    await tester.tap(find.byTooltip('More').hitTestable());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Close session'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Close'));
+    await tester.pumpAndSettle();
+    expect(sessions.all, [a]);
+    expect(sessions.current, isNull, reason: 'back to the list');
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('a session in the background is not resized when the keyboard opens over another', (tester) async {
+    final sessions = await home(tester);
+    await openSession(tester, sessions, 'shell');
+    await openSession(tester, sessions, 'wide');
+    final shell = sizes['shell']!.length;
+    final wide = sizes['wide']!.last;
+
+    tester.view.viewInsets = const FakeViewPadding(bottom: 900);
+    addTearDown(tester.view.resetViewInsets);
+    await tester.pumpAndSettle();
+    await settle(tester);
+    expect(sizes['wide']!.last.$2, lessThan(wide.$2), reason: 'the session on screen makes room for the keyboard');
+    expect(sizes['shell']!.length, shell, reason: 'the one in the background keeps its size');
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('Back from the list with sessions open asks before closing them', (tester) async {
+    final sessions = await home(tester);
+    await openSession(tester, sessions, 'shell');
+    sessions.showList();
+    await tester.pumpAndSettle();
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('Close the open sessions?'), findsOneWidget);
+    await tester.tap(find.text('Stay'));
+    await tester.pumpAndSettle();
+    expect(sessions.length, 1);
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('the screen stays on while any open session wants it', (tester) async {
+    final fake = FakeWakelock();
+    final real = wakelockPlusPlatformInstance;
+    wakelockPlusPlatformInstance = fake;
+    addTearDown(() => wakelockPlusPlatformInstance = real);
+    final sessions = await home(tester);
+    final a = await openSession(tester, sessions, 'shell', keepScreenOn: true);
+    final b = await openSession(tester, sessions, 'wide', keepScreenOn: true);
+    expect(fake.on, isTrue);
+    a.close();
+    await tester.pumpAndSettle();
+    expect(fake.on, isTrue, reason: 'the other session still wants it');
+    b.close();
+    await tester.pumpAndSettle();
+    expect(fake.on, isFalse);
+    await closeHome(tester, sessions);
+  }, skip: python == null);
 
   testWidgets('connecting, taps, long-presses, swipes and the keys row never open the keyboard', (tester) async {
     tester.testTextInput.log.clear();

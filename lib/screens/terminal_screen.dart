@@ -9,6 +9,7 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:xterm/xterm.dart';
 
 import '../models/host.dart';
+import '../services/sessions.dart';
 import '../services/store.dart';
 import '../theme.dart';
 import '../widgets/extra_keys.dart';
@@ -36,18 +37,38 @@ class _Cancelled implements Exception {
 }
 
 class TerminalScreen extends StatefulWidget {
-  const TerminalScreen({super.key, required this.host, this.openFiles = false});
+  const TerminalScreen({
+    super.key,
+    required this.host,
+    this.openFiles = false,
+    this.session,
+    this.active = true,
+  });
 
   final Host host;
 
   /// Open the file browser as soon as the first login works.
   final bool openFiles;
 
+  /// The session this screen is, among those open at the same time; null
+  /// for a screen of its own (then Back disconnects and closes it).
+  final OpenSession? session;
+
+  /// Whether this session is the one on screen. The others stay connected
+  /// in the background, without the keyboard, the focus or messages.
+  final bool active;
+
   @override
-  State<TerminalScreen> createState() => _TerminalScreenState();
+  State<TerminalScreen> createState() => TerminalScreenState();
 }
 
-class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObserver {
+class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObserver {
+  /// The sessions whose screen should stay on. The platform's flag is on
+  /// while any of them wants it, so one session closing doesn't let the
+  /// screen sleep while another needs it on.
+  static final _wakelockVotes = <TerminalScreenState>{};
+  static bool _wakelockPlatform = false;
+
   final _terminal = Terminal(maxLines: 10000, mouseHandler: TouchWheelMouseHandler());
   // Taps reach programs as mouse clicks through TouchTerminal, which waits
   // until a touch is certainly a tap; xterm's own handling would click at
@@ -101,7 +122,6 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
 
   // Keep the screen on (per-host option, also switchable from the menu).
   late bool _keepScreenOn = widget.host.keepScreenOn;
-  bool _wakelockOn = false;
 
   final _compose = TextEditingController();
   final _composeFocus = FocusNode();
@@ -124,11 +144,17 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
       }
     };
     _terminal.onTitleChange = (t) {
-      if (mounted) setState(() => _title = t.trim().isEmpty ? h.title : t.trim());
+      if (!mounted) return;
+      setState(() => _title = t.trim().isEmpty ? h.title : t.trim());
+      _report();
     };
     // Programs ring the bell when they want attention (Claude Code can be set
-    // to do this when it is waiting for you).
-    _terminal.onBell = () => HapticFeedback.vibrate();
+    // to do this when it is waiting for you). In a session that isn't on
+    // screen, the lists of sessions also mark it.
+    _terminal.onBell = () {
+      HapticFeedback.vibrate();
+      if (!widget.active) widget.session?.report(attention: true);
+    };
     WidgetsBinding.instance.addObserver(this);
     _focus.addListener(_onTerminalFocus);
     _composeFocus.addListener(_onComposeFocus);
@@ -202,8 +228,59 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
     if (!_focus.hasFocus) _focus.requestFocus();
   }
 
-  /// Whether no menu, dialog or other screen covers the terminal.
-  bool get _onTop => ModalRoute.of(context)?.isCurrent ?? true;
+  /// Whether this session is on screen and no menu, dialog or other
+  /// screen covers it.
+  bool get _onTop => widget.active && (ModalRoute.of(context)?.isCurrent ?? true);
+
+  @override
+  void didUpdateWidget(TerminalScreen old) {
+    super.didUpdateWidget(old);
+    if (old.active == widget.active) return;
+    if (widget.active) {
+      // Shown again: the focus for a hardware keyboard (never the
+      // on-screen one), unless the compose bar is being written in.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && widget.active && _onTop && !_composeFocus.hasFocus) _focusTerminal();
+      });
+    } else {
+      // Sent to the background: it loses the focus, and with it the
+      // keyboard. The keyboard button must say so when it comes back.
+      _softKeyboard = false;
+      _ctrl = false;
+      _alt = false;
+    }
+  }
+
+  /// Tells the lists of sessions how this one is doing.
+  void _report() {
+    final session = widget.session;
+    if (session == null) return;
+    session.report(
+      title: _title,
+      status: switch (_status) {
+        _Status.connecting => SessionStatus.connecting,
+        _Status.connected => SessionStatus.connected,
+        _Status.closed => _retryAt != null ? SessionStatus.reconnecting : SessionStatus.closed,
+      },
+    );
+  }
+
+  /// Opens the file browser, at once if connected, or else after the next
+  /// login.
+  void openFiles() {
+    if (_status == _Status.connected) {
+      _openFiles();
+    } else {
+      _filesAfterLogin = true;
+      if (_status == _Status.closed) _connect();
+    }
+  }
+
+  /// Ends the connection, as the menu's Disconnect does.
+  void disconnect() => _disconnect();
+
+  @visibleForTesting
+  Terminal get terminal => _terminal;
 
   void _onTerminalFocus() {
     // The compose bar took the focus, and with it the keyboard. (A menu, a
@@ -309,12 +386,22 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
           sessionOpen: _status != _Status.closed,
           reconnectPending: _retryTimer?.isActive ?? false,
         );
-    if (want == _wakelockOn && !force) return;
-    _wakelockOn = want;
-    WakelockPlus.toggle(enable: want).catchError((Object _) {});
+    if (want) {
+      _wakelockVotes.add(this);
+    } else {
+      _wakelockVotes.remove(this);
+    }
+    _applyWakelock(force: force);
   }
 
-  bool _openedFiles = false;
+  static void _applyWakelock({bool force = false}) {
+    final on = _wakelockVotes.isNotEmpty;
+    if (on == _wakelockPlatform && !force) return;
+    _wakelockPlatform = on;
+    WakelockPlus.toggle(enable: on).catchError((Object _) {});
+  }
+
+  late bool _filesAfterLogin = widget.openFiles;
   int _transfers = 0; // file transfers running in the Files screen
 
   void _openFiles() {
@@ -375,7 +462,7 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
     _retryTimer?.cancel();
     _countdown?.cancel();
     _insetTimer?.cancel();
-    if (_wakelockOn) WakelockPlus.disable().catchError((Object _) {});
+    if (_wakelockVotes.remove(this)) _applyWakelock();
     _compose.dispose();
     _composeFocus.dispose();
     _generation++;
@@ -395,6 +482,7 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
     _userClosed = false;
     _savedPasswordTried = false;
     setState(() => _status = _Status.connecting);
+    _report();
     _syncWakelock();
     _write('\x1b[90mConnecting to ${h.hostname}:${h.port}…\x1b[0m\r\n');
 
@@ -449,8 +537,9 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
       _session = session;
       _retries = 0;
       setState(() => _status = _Status.connected);
-      if (widget.openFiles && !_openedFiles) {
-        _openedFiles = true;
+      _report();
+      if (_filesAfterLogin) {
+        _filesAfterLogin = false;
         _openFiles();
       }
       // The focus, for a hardware keyboard; never the on-screen keyboard,
@@ -516,6 +605,7 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
     } else {
       _write('\x1b[90mPress Enter or tap ⟳ to reconnect.\x1b[0m\r\n');
     }
+    _report();
     _syncWakelock();
   }
 
@@ -523,6 +613,7 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
     _countdown?.cancel();
     _countdown = null;
     _retryAt = null;
+    _report();
   }
 
   void _disconnect() {
@@ -535,6 +626,7 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
     _session = null;
     _client = null;
     if (mounted) setState(() => _status = _Status.closed);
+    _report();
     _syncWakelock();
   }
 
@@ -802,7 +894,8 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
   final _bottomBars = GlobalKey();
 
   void _snack(String text, {int seconds = 2}) {
-    if (!mounted) return;
+    // A session in the background says nothing over the one on screen.
+    if (!mounted || !widget.active) return;
     final covered = _bottomBars.currentContext?.size?.height ?? extraKeysHeight;
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
@@ -820,6 +913,7 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
     bool obscure = true,
   }) async {
     if (!mounted) return null;
+    _comeForward();
     final controller = TextEditingController();
     return showDialog<String>(
       context: context,
@@ -862,6 +956,7 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
     required String fingerprint,
   }) async {
     if (!mounted) return _KeyChoice.cancel;
+    _comeForward();
     final result = await showDialog<_KeyChoice>(
       context: context,
       barrierDismissible: false,
@@ -911,6 +1006,75 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
       ),
     );
     return result ?? _KeyChoice.cancel;
+  }
+
+  /// A session in the background that needs an answer (a password on
+  /// reconnecting, say) comes on screen first, so it's clear who asks.
+  void _comeForward() {
+    final session = widget.session;
+    if (session != null && !widget.active) session.show();
+  }
+
+  /// Closes this session for good: the connection, and its screen.
+  Future<void> _closeSession() async {
+    final session = widget.session;
+    if (session == null) return;
+    if (_status != _Status.closed && !await _confirmClose()) return;
+    session.close();
+  }
+
+  Future<bool> _confirmClose() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Close this session?'),
+        content: Text('The connection to ${h.hostname} will be closed.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Close')),
+        ],
+      ),
+    );
+    return ok == true;
+  }
+
+  /// The other open sessions, to switch to; and the host list, to open
+  /// another.
+  Future<void> _showSessions() async {
+    final session = widget.session;
+    if (session == null) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: ListenableBuilder(
+          listenable: session.owner,
+          builder: (ctx, _) => ListView(
+            shrinkWrap: true,
+            children: [
+              for (final s in session.owner.all)
+                SessionTile(
+                  session: s,
+                  selected: identical(s, session),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    s.show();
+                  },
+                ),
+              const Divider(),
+              ListTile(
+                leading: const Icon(Icons.add),
+                title: const Text('Hosts, or another connection'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  session.owner.showList();
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   Future<bool> _confirmDisconnect() async {
@@ -998,21 +1162,20 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
   Widget build(BuildContext context) {
     final status = _statusLine;
 
-    return PopScope(
-      canPop: _status == _Status.closed,
-      onPopInvokedWithResult: (didPop, _) async {
-        if (didPop) return;
-        if (await _confirmDisconnect() && mounted) {
-          _disconnect();
-          Navigator.of(context).pop();
-        }
-      },
-      child: Scaffold(
+    final session = widget.session;
+    final screen = Scaffold(
         backgroundColor: Colors.black,
         appBar: AppBar(
           backgroundColor: TerminalColors.bar,
           foregroundColor: Colors.white,
           titleSpacing: 0,
+          leading: session == null
+              ? null
+              : IconButton(
+                  tooltip: 'Hosts and sessions',
+                  icon: const Icon(Icons.arrow_back),
+                  onPressed: session.owner.showList,
+                ),
           title: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -1033,6 +1196,25 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
             ],
           ),
           actions: [
+            if (session != null)
+              ListenableBuilder(
+                listenable: session.owner,
+                builder: (context, _) {
+                  final all = session.owner.all;
+                  if (all.length < 2) return const SizedBox.shrink();
+                  final waiting = all.any((s) => s.attention);
+                  return IconButton(
+                    tooltip: waiting ? 'Sessions (one is waiting for you)' : 'Sessions',
+                    onPressed: _showSessions,
+                    icon: Badge(
+                      label: Text('${all.length}'),
+                      backgroundColor: waiting ? TerminalColors.accent : Colors.white24,
+                      textColor: waiting ? TerminalColors.onAccent : Colors.white,
+                      child: const Icon(Icons.layers_outlined),
+                    ),
+                  );
+                },
+              ),
             if (_status == _Status.closed)
               IconButton(
                 tooltip: 'Reconnect',
@@ -1074,6 +1256,8 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
                   case 'disconnect':
                     _disconnect();
                     _write('\r\n\x1b[90mDisconnected.\x1b[0m\r\n');
+                  case 'close':
+                    await _closeSession();
                 }
               },
               itemBuilder: (_) => [
@@ -1094,6 +1278,7 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
                 ),
                 if (_status != _Status.closed)
                   const PopupMenuItem(value: 'disconnect', child: Text('Disconnect')),
+                if (session != null) const PopupMenuItem(value: 'close', child: Text('Close session')),
               ],
             ),
           ],
@@ -1135,7 +1320,59 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
             ],
           ),
         ),
+    );
+    // Among several sessions, Back belongs to the home screen (to the
+    // list); a screen of its own asks before disconnecting.
+    if (session != null) return screen;
+    return PopScope(
+      canPop: _status == _Status.closed,
+      onPopInvokedWithResult: (didPop, _) async {
+        if (didPop) return;
+        if (await _confirmDisconnect() && mounted) {
+          _disconnect();
+          Navigator.of(context).pop();
+        }
+      },
+      child: screen,
+    );
+  }
+}
+
+/// A row for an open session: its name, how its connection is, and a mark
+/// when its program rang the bell while you were elsewhere.
+class SessionTile extends StatelessWidget {
+  const SessionTile({super.key, required this.session, this.selected = false, this.onTap, this.trailing});
+
+  final OpenSession session;
+  final bool selected;
+  final VoidCallback? onTap;
+  final Widget? trailing;
+
+  static ({String text, Color color}) describe(SessionStatus status) => switch (status) {
+        SessionStatus.connecting => (text: 'connecting…', color: TerminalColors.connecting),
+        SessionStatus.connected => (text: 'connected', color: TerminalColors.connected),
+        SessionStatus.reconnecting => (text: 'reconnecting', color: TerminalColors.connecting),
+        SessionStatus.closed => (text: 'disconnected', color: TerminalColors.disconnected),
+      };
+
+  @override
+  Widget build(BuildContext context) {
+    final status = describe(session.status);
+    return ListTile(
+      selected: selected,
+      leading: Badge(
+        isLabelVisible: session.attention,
+        backgroundColor: TerminalColors.accent,
+        child: Icon(Icons.terminal, color: status.color),
       ),
+      title: Text(session.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+      subtitle: Text(
+        '${session.host.address} · ${session.attention ? 'waiting for you' : status.text}',
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      ),
+      trailing: trailing,
+      onTap: onTap,
     );
   }
 }

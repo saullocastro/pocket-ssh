@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../models/host.dart';
 import '../version.dart';
+import '../services/sessions.dart';
 import '../services/store.dart';
 import '../widgets/empty_state.dart';
 import 'host_edit_screen.dart';
@@ -83,10 +84,62 @@ class _HostListScreenState extends State<HostListScreen> {
     await _save();
   }
 
+  /// Opens a session to [host], or goes back to the one already open (a
+  /// second session to the same host would only attach to the same
+  /// zellij or tmux session again). With [files], its file browser too.
   void _connect(Host host, {bool files = false}) {
-    Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => TerminalScreen(host: host, openFiles: files)),
-    );
+    final sessions = SessionsScope.maybeOf(context);
+    if (sessions == null) {
+      Navigator.of(context).push(
+        MaterialPageRoute(builder: (_) => TerminalScreen(host: host, openFiles: files)),
+      );
+      return;
+    }
+    final open = sessions.forHost(host.id);
+    if (open == null) {
+      sessions.open(host, openFiles: files);
+      return;
+    }
+    open.show();
+    if (files) (open.key.currentState as TerminalScreenState?)?.openFiles();
+  }
+
+  Future<void> _close(OpenSession session) async {
+    if (session.status != SessionStatus.closed) {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Close this session?'),
+          content: Text('The connection to ${session.host.hostname} will be closed.'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Close')),
+          ],
+        ),
+      );
+      if (ok != true) return;
+    }
+    session.close();
+  }
+
+  /// The sessions open right now, above the saved hosts.
+  List<Widget> _openSessions(Sessions? sessions) {
+    if (sessions == null || sessions.isEmpty) return const [];
+    return [
+      const _SectionHeader('Open sessions'),
+      for (final s in sessions.all)
+        SessionTile(
+          session: s,
+          onTap: s.show,
+          trailing: IconButton(
+            tooltip: 'Close session',
+            icon: const Icon(Icons.close),
+            onPressed: () => _close(s),
+          ),
+        ),
+      const Divider(height: 1),
+      if (_hosts.isNotEmpty) const _SectionHeader('Hosts'),
+    ];
   }
 
   Future<void> _quickConnect() async {
@@ -133,6 +186,8 @@ class _HostListScreenState extends State<HostListScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final sessions = SessionsScope.maybeOf(context);
+    final open = _openSessions(sessions);
     return Scaffold(
       appBar: AppBar(
         title: const Text('Pocket SSH'),
@@ -172,7 +227,7 @@ class _HostListScreenState extends State<HostListScreen> {
           ),
         ],
       ),
-      floatingActionButton: _hosts.isEmpty
+      floatingActionButton: _hosts.isEmpty && open.isEmpty
           ? null
           : FloatingActionButton.extended(
               onPressed: () => _addOrEdit(),
@@ -181,20 +236,26 @@ class _HostListScreenState extends State<HostListScreen> {
             ),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
-          : _hosts.isEmpty
+          : _hosts.isEmpty && open.isEmpty
               ? _empty()
               : ListView.separated(
                   padding: const EdgeInsets.only(bottom: 96),
-                  itemCount: _hosts.length,
-                  separatorBuilder: (_, __) => const Divider(height: 1),
+                  itemCount: open.length + _hosts.length,
+                  separatorBuilder: (_, i) => i < open.length ? const SizedBox.shrink() : const Divider(height: 1),
                   itemBuilder: (_, i) {
-                    final h = _hosts[i];
+                    if (i < open.length) return open[i];
+                    final h = _hosts[i - open.length];
+                    final session = sessions?.forHost(h.id);
                     return ListTile(
                       leading: CircleAvatar(
                         child: Icon(h.auth == AuthMethod.key ? Icons.key : Icons.terminal),
                       ),
                       title: Text(h.title, maxLines: 1, overflow: TextOverflow.ellipsis),
-                      subtitle: Text(h.address, maxLines: 1, overflow: TextOverflow.ellipsis),
+                      subtitle: Text(
+                        session == null ? h.address : '${h.address} · open',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                       onTap: () => _connect(h),
                       onLongPress: () => _addOrEdit(h),
                       trailing: PopupMenuButton<String>(
@@ -241,5 +302,20 @@ class _HostListScreenState extends State<HostListScreen> {
             label: const Text('Quick connect'),
           ),
         ],
+      );
+}
+
+class _SectionHeader extends StatelessWidget {
+  const _SectionHeader(this.text);
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
+        child: Text(
+          text,
+          style: Theme.of(context).textTheme.labelLarge?.copyWith(color: Theme.of(context).colorScheme.primary),
+        ),
       );
 }

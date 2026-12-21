@@ -1,6 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
-import 'screens/host_list_screen.dart';
+import 'screens/home_screen.dart';
 import 'theme.dart';
 
 void main() {
@@ -17,7 +17,7 @@ class PocketSshApp extends StatelessWidget {
       debugShowCheckedModeBanner: false,
       theme: appTheme(Brightness.light),
       darkTheme: appTheme(Brightness.dark),
-      home: const HostListScreen(),
+      home: const HomeScreen(),
     );
   }
 }
