@@ -570,10 +570,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
       _stopCountdown();
       _retries = 0;
       _connect();
-    } else if (_status == _Status.connecting && !wasVisible && !_attemptLoggedIn) {
-      // (Once logged in, the server may well be quiet a while before the
-      // shell opens: login scripts, a slow systemd-logind. Its own
-      // timeout, [_sessionTimeout], covers that part.)
+    } else if (_status == _Status.connecting && !wasVisible) {
       _checkAttempt();
     } else if (_status == _Status.connected && _allTransfers == 0 && _quickChecks == 0) {
       // (Also while the heartbeat's check runs: it takes longer to judge.)
@@ -597,7 +594,10 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     final gen = _generation;
     final heard = _heard;
     _attemptCheck?.cancel();
-    _attemptCheck = Timer(const Duration(seconds: 5), () {
+    // Once logged in, the server may well be quiet a while before the shell
+    // opens: login scripts, a slow systemd-logind (which PAM gives 25 s).
+    final silence = _attemptLoggedIn ? const Duration(seconds: 30) : const Duration(seconds: 5);
+    _attemptCheck = Timer(silence, () {
       if (!mounted || !_visible || gen != _generation || _status != _Status.connecting || _heard != heard) return;
       reconnect();
     });
@@ -858,6 +858,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     setState(() => _status = _Status.connecting);
     _report();
     _syncWakelock();
+    _terminal.cancelSequence(); // of the connection before
     _write('\x1b[90mConnecting to ${_attempt.hostname}:${_attempt.port}…\x1b[0m\r\n');
 
     SSHClient? client;
@@ -908,8 +909,8 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
       await client.authenticated;
       _loggedInOnce = true;
       if (gen == _generation) _attemptLoggedIn = true;
-      if (debugBeforeShell != null) await debugBeforeShell!();
       if (gen == _generation) _watchLogin(gen, client, _sessionTimeout);
+      if (debugBeforeShell != null) await debugBeforeShell!();
       final session = await client.shell(
         pty: SSHPtyConfig(
           type: 'xterm-256color',
@@ -1047,6 +1048,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
       _alt = false;
     });
     final color = error ? '31' : '90';
+    _terminal.cancelSequence(); // cut off with the connection
     _write('\r\n\x1b[${color}m$message\x1b[0m\r\n');
     if (_canAutoReconnect && _visible && _retries < _retryDelays.length) {
       final delay = _retryDelays[_retries++];
@@ -1096,6 +1098,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     _client?.close();
     _session = null;
     _client = null;
+    _terminal.cancelSequence(); // cut off with the connection
     if (mounted) setState(() => _status = _Status.closed);
     _report();
     _syncWakelock();

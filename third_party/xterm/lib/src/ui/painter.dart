@@ -3,6 +3,7 @@ import 'package:flutter/painting.dart';
 
 import 'package:xterm/src/ui/palette_builder.dart';
 import 'package:xterm/src/ui/paragraph_cache.dart';
+import 'package:xterm/src/ui/powerline.dart';
 import 'package:xterm/xterm.dart';
 
 /// Encapsulates the logic for painting various terminal elements.
@@ -174,19 +175,20 @@ class TerminalPainter {
     final charCode = cellData.content & CellContent.codepointMask;
     if (charCode == 0) return;
 
+    // Pocket SSH: Powerline separators are drawn as shapes, as phone fonts
+    // don't have them.
+    if (Powerline.draws(charCode)) {
+      Powerline.paint(canvas, offset & _cellSize, charCode, _resolveTextColor(cellData));
+      return;
+    }
+
     final cacheKey = cellData.getHash() ^ _textScaler.hashCode;
     var paragraph = _paragraphCache.getLayoutFromCache(cacheKey);
 
     if (paragraph == null) {
       final cellFlags = cellData.flags;
 
-      var color = cellFlags & CellFlags.inverse == 0
-          ? resolveForegroundColor(cellData.foreground)
-          : resolveBackgroundColor(cellData.background);
-
-      if (cellData.flags & CellFlags.faint != 0) {
-        color = color.withOpacity(0.5);
-      }
+      final color = _resolveTextColor(cellData);
 
       final style = _textStyle.toTextStyle(
         color: color,
@@ -215,6 +217,14 @@ class TerminalPainter {
     }
 
     canvas.drawParagraph(paragraph, offset);
+  }
+
+  /// The color of the character in the cell represented by [cellData].
+  Color _resolveTextColor(CellData cellData) {
+    final color = cellData.flags & CellFlags.inverse == 0
+        ? resolveForegroundColor(cellData.foreground)
+        : resolveBackgroundColor(cellData.background);
+    return cellData.flags & CellFlags.faint == 0 ? color : color.withOpacity(0.5);
   }
 
   /// Paints the background of a cell represented by [cellData] to [canvas] at

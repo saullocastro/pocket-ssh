@@ -1271,6 +1271,63 @@ void main() {
     await closeHome(tester, sessions);
   }, skip: python == null);
 
+  testWidgets('back on screen, a login whose shell stays silent too long is started again', (tester) async {
+    final p = await proxy(tester);
+    final sessions = await home(tester);
+    final s = await throughProxy(tester, sessions, p.port);
+    // The network died while the server was opening the shell.
+    final hold = Completer<void>();
+    var loggedIn = false;
+    TerminalScreenState.debugBeforeShell = () {
+      if (loggedIn) return Future.value();
+      loggedIn = true;
+      return hold.future;
+    };
+    addTearDown(() => TerminalScreenState.debugBeforeShell = null);
+    p.drop();
+    await overTime(tester, () => loggedIn, seconds: 10);
+    expect(loggedIn, isTrue);
+    await goAway(tester);
+    await tester.pump(const Duration(seconds: 11));
+    final before = attempts(s);
+    await comeBack(tester);
+    // PAM gives systemd-logind 25 s: a shell may still come until then.
+    await tester.pump(const Duration(seconds: 28));
+    expect(attempts(s), before, reason: 'the shell may still come');
+    await tester.pump(const Duration(seconds: 3));
+    expect(attempts(s), before + 1, reason: 'started again before the 60 s run out');
+    await until(tester, () => s.status == SessionStatus.connected);
+    expect(s.status, SessionStatus.connected);
+    hold.complete();
+    await settle(tester);
+    expect(s.status, SessionStatus.connected, reason: 'the attempt given up changes nothing');
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('a connection cut off in the middle of a sequence says so on a line of its own', (tester) async {
+    final p = await proxy(tester);
+    final sessions = await home(tester);
+    final s = await throughProxy(tester, sessions, p.port);
+    // zellij's message for an outer zellij, and a window title.
+    for (final cut in ['\x1bP26661nChUK', '\x1b]0;tit']) {
+      terminalOf(s).write('\r\ncut here$cut');
+      p.drop();
+      await overTime(tester, () => s.status != SessionStatus.connected, seconds: 5);
+      expect(screenText(s), matches(RegExp(r'cut here\nConnection \w+', multiLine: true)));
+      await overTime(tester, () => s.status != SessionStatus.reconnecting, seconds: 5);
+      await until(tester, () => s.status == SessionStatus.connected);
+      expect(s.status, SessionStatus.connected);
+    }
+    // Disconnect in the menu, too.
+    terminalOf(s).write('\r\ncut here\x1bP26661nChUK');
+    await tester.tap(find.byType(PopupMenuButton<String>).hitTestable());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Disconnect'));
+    await tester.pumpAndSettle();
+    expect(screenText(s), contains('cut here\nDisconnected.'));
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
   testWidgets('leaving again at once, a hung attempt is not started again off screen', (tester) async {
     final p = await proxy(tester);
     final sessions = await home(tester);

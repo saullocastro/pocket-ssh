@@ -1,0 +1,1 @@
+1.6.5: the arrows between zellij's tabs and key hints are drawn, instead of small boxes; so are the other Powerline separators that tmux themes and shell prompts use. Coming back to the app while a login hangs before its shell opens starts a new one after 30 s. The message about a closed connection always starts on its own line.
