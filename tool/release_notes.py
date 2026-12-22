@@ -16,8 +16,8 @@ FILES = """
 
 | File | For |
 |---|---|
-| `pocket-ssh.apk` | **Android**: download and open it (allow installs from that source). |
-| `pocket-ssh-unsigned.ipa` | **iPhone**: has to be signed first. Sideload it with AltStore or Sideloadly using a free Apple ID (7-day signing), or build with Xcode (see the [README](https://github.com/saullocastro/pocket-ssh#iphone)). |
+| `pocket-ssh-VERSION.apk` | **Android**: download and open it (allow installs from that source). |
+| `pocket-ssh-VERSION-unsigned.ipa` | **iPhone**: has to be signed first. Sideload it with AltStore or Sideloadly using a free Apple ID (7-day signing), or build with Xcode (see the [README](https://github.com/saullocastro/pocket-ssh#iphone)). |
 | `SHA256SUMS.txt` | Checksums of the files above. |
 
 Written by Claude (Anthropic). Conceptualisation and requirements by Saullo Castro.
@@ -43,7 +43,7 @@ def main() -> int:
         print(f"CHANGELOG.md has no section for {sys.argv[1]}", file=sys.stderr)
         return 1
     if "--check" not in sys.argv[2:]:
-        print(body + "\n" + FILES, end="")
+        print(body + "\n" + FILES.replace("VERSION", sys.argv[1]), end="")
     return 0
 
 

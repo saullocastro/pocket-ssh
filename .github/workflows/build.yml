@@ -56,8 +56,8 @@ jobs:
               echo "::error::Could not look up release $tag: $out"
               exit 1
             fi
-            for f in pocket-ssh.apk pocket-ssh-unsigned.ipa SHA256SUMS.txt; do
-              grep -qx "$f" <<<"$assets" || release=true
+            for f in "pocket-ssh-$version.apk" "pocket-ssh-$version-unsigned.ipa" SHA256SUMS.txt; do
+              grep -qxF "$f" <<<"$assets" || release=true
             done
             # Files attached to a tag must be built from the tagged commit.
             # Commit of the tag: the peeled ^{} entry for an annotated tag.
@@ -112,6 +112,7 @@ jobs:
           POCKET_SSH_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           POCKET_SSH_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           RELEASE: ${{ needs.version.outputs.release }}
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
           export POCKET_SSH_KEYSTORE="$RUNNER_TEMP/release.jks"
           if [ "$RELEASE" = true ] && [ -n "$KEYSTORE_BASE64" ]; then
@@ -130,9 +131,9 @@ jobs:
           fi
           flutter build apk --release
           rm -f "$POCKET_SSH_KEYSTORE"
-          cp build/app/outputs/flutter-apk/app-release.apk pocket-ssh.apk
+          cp build/app/outputs/flutter-apk/app-release.apk "pocket-ssh-$VERSION.apk"
           apksigner=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
-          "$apksigner" verify --print-certs pocket-ssh.apk | tee apksigner.txt
+          "$apksigner" verify --print-certs "pocket-ssh-$VERSION.apk" | tee apksigner.txt
           cert=$(grep -m1 -i 'certificate SHA-256 digest' apksigner.txt | sed 's/.*: *//' | tr -d '[:space:]:' | tr 'A-F' 'a-f' || true)
           rm -f apksigner.txt
           echo "APK certificate SHA-256: $cert"
@@ -146,7 +147,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: pocket-ssh-android
-          path: pocket-ssh.apk
+          path: pocket-ssh-${{ needs.version.outputs.version }}.apk
 
   # macOS runners use more of the free Actions minutes, so the iPhone build
   # runs only for releases and when started by hand.
@@ -167,14 +168,16 @@ jobs:
       - name: Build (unsigned)
         run: flutter build ios --release --no-codesign
       - name: Package unsigned IPA
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
           mkdir -p Payload
           cp -R build/ios/iphoneos/Runner.app Payload/
-          zip -qr pocket-ssh-unsigned.ipa Payload
+          zip -qr "pocket-ssh-$VERSION-unsigned.ipa" Payload
       - uses: actions/upload-artifact@v4
         with:
           name: pocket-ssh-ios-unsigned
-          path: pocket-ssh-unsigned.ipa
+          path: pocket-ssh-${{ needs.version.outputs.version }}-unsigned.ipa
 
   release:
     needs: [version, android, ios]
@@ -193,9 +196,9 @@ jobs:
       - name: Checksums
         working-directory: dist
         run: |
-          test -s pocket-ssh.apk
-          test -s pocket-ssh-unsigned.ipa
-          sha256sum pocket-ssh.apk pocket-ssh-unsigned.ipa > SHA256SUMS.txt
+          test -s "pocket-ssh-$VERSION.apk"
+          test -s "pocket-ssh-$VERSION-unsigned.ipa"
+          sha256sum "pocket-ssh-$VERSION.apk" "pocket-ssh-$VERSION-unsigned.ipa" > SHA256SUMS.txt
           cat SHA256SUMS.txt
       - name: Notes
         run: python3 tool/release_notes.py "$VERSION" > notes.md
@@ -218,7 +221,7 @@ jobs:
           fi
       - name: Publish release
         run: |
-          files=(dist/pocket-ssh.apk dist/pocket-ssh-unsigned.ipa dist/SHA256SUMS.txt)
+          files=("dist/pocket-ssh-$VERSION.apk" "dist/pocket-ssh-$VERSION-unsigned.ipa" dist/SHA256SUMS.txt)
           if gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" >/dev/null 2>&1; then
             gh release edit "$TAG" --title "Pocket SSH $VERSION" --notes-file notes.md
             gh release upload "$TAG" "${files[@]}" --clobber
