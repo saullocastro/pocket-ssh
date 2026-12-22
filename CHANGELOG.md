@@ -2,6 +2,10 @@
 
 Newest first. Each `## X.Y.Z (date)` section becomes the notes of the GitHub Release for `vX.Y.Z`.
 
+## 1.6.4 (2026-12-21)
+
+- **No more stray text in zellij.** Zellij sends the terminal it runs in a message for an outer zellij (a "device control string" holding the session name); the app's terminal didn't know such strings and printed their contents, a line like `26661nChUKEGRpbGlnZW50…`, until zellij drew over it. Device control strings (including Sixel images), and the related application, privacy and start-of-string strings (`ESC P`, `ESC _`, `ESC ^`, `ESC X`), are now read and dropped, as other terminals do, even when split across network packets, and quickly even for a large image. One interrupted by another escape sequence, or cancelled, does not hide what follows it.
+
 ## 1.6.3 (2026-12-21)
 
 - Getting the focus back (from Control Center or the notification shade, say) checks the connection within 5 s even when the regular check, which gives the server 15 s, is already under way. Before, a connection that died meanwhile could take up to about 15 s to be noticed.

@@ -1,0 +1,77 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:xterm/core.dart';
+import 'package:xterm/xterm.dart';
+
+/// The visible text of the terminal, one string per line, trailing blanks
+/// removed.
+List<String> screen(Terminal t) => [
+      for (var i = 0; i < t.buffer.lines.length; i++)
+        t.buffer.lines[i].toString().trimRight(),
+    ];
+
+Terminal written(List<String> chunks) {
+  final t = Terminal();
+  chunks.forEach(t.write);
+  return t;
+}
+
+void main() {
+  // zellij sends this to the terminal it runs in, for an outer zellij; the
+  // payload is the session name. It must not show on the screen.
+  const zellijFrame =
+      '\x1bP26661nChUKEGRpbGlnZW50LXBldHVuaWESAQE=\x1b\\';
+
+  test("zellij's nested-session frame (a DCS string) is not printed", () {
+    final t = written(['ab', zellijFrame, 'cd']);
+    expect(screen(t).first, 'abcd');
+  });
+
+  test('a DCS string split across network packets is not printed', () {
+    final t = written([
+      'ab\x1bP2666',
+      '1nChUKEGRpbGlnZW50',
+      'LXBldHVuaWESAQE=\x1b',
+      '\\cd',
+    ]);
+    expect(screen(t).first, 'abcd');
+  });
+
+  test('APC, PM and SOS strings are not printed', () {
+    final t = written(['a\x1b_Gi=1;x\x1b\\b\x1b^pm\x1b\\c\x1bXsos\x1b\\d']);
+    expect(screen(t).first, 'abcd');
+  });
+
+  test('an interrupted string does not hide what follows it', () {
+    // An ESC that does not start ST ends the string and begins a new
+    // sequence, here a colour change; CAN and SUB cancel a string.
+    final t = written(['a\x1bPjunk\x1b[31mb', '\x1bPjunk\x18c\x1b_junk\x1ad']);
+    expect(screen(t).first, 'abcd');
+    final line = t.buffer.lines[0];
+    expect(line.getForeground(1), CellColor.named | NamedColor.red, reason: 'the colour change after the string was read');
+    expect(line.getForeground(0), CellColor.normal, reason: 'before it');
+  });
+
+  test('an ESC right after ESC in a string starts the next sequence', () {
+    // As in the VT500 state machine: the second ESC begins the colour change
+    // (a raw tmux passthrough doubles its ESCs like this).
+    final t = written(['a\x1bPjunk\x1b\x1b[31mb']);
+    expect(screen(t).first, 'ab');
+    expect(t.buffer.lines[0].getForeground(1), CellColor.named | NamedColor.red);
+  });
+
+  test('a large image in small packets is skipped quickly', () {
+    // A 4 MB Sixel image arriving in 1 KB packets. Reading the whole string
+    // again with each packet took about 45 s; skipping takes well under one.
+    final t = Terminal();
+    final chunk = '#0;2;0;0;0#0!1000~-'.padRight(1024, '~');
+    final watch = Stopwatch()..start();
+    t.write('a\x1bPq');
+    for (var i = 0; i < 4096; i++) {
+      t.write(chunk);
+    }
+    t.write('\x1b\\b');
+    watch.stop();
+    expect(screen(t).first, 'ab');
+    expect(watch.elapsed, lessThan(const Duration(seconds: 5)));
+  });
+}

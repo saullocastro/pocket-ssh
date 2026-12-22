@@ -12,6 +12,8 @@ import 'package:xterm/src/utils/lookup_table.dart';
 /// Design goals:
 ///  * Zero object allocation during processing.
 ///  * No internal state. Same input will always produce same output.
+///    (Pocket SSH: except whether a DCS, APC, PM or SOS string is under way,
+///    so that its data can be skipped as it arrives.)
 class EscapeParser {
   final EscapeHandler handler;
 
@@ -31,8 +33,18 @@ class EscapeParser {
     _process();
   }
 
+  /// Pocket SSH: in a DCS, APC, PM or SOS string that has not ended yet.
+  /// Its data is skipped as it arrives, instead of the whole string being
+  /// read again with each network packet, which took seconds for an image
+  /// of a few megabytes.
+  var _inIgnoredString = false;
+
   void _process() {
     while (_queue.isNotEmpty) {
+      if (_inIgnoredString) {
+        if (!_skipIgnoredString()) return;
+        continue;
+      }
       tokenBegin = _queue.totalConsumed;
       final char = _queue.consume();
 
@@ -100,7 +112,14 @@ class EscapeParser {
     'E'.charCode: _escHandleNextLine,
     'H'.charCode: _escHandleTabSet,
     'M'.charCode: _escHandleReverseIndex,
-    // 'P'.charCode: _unsupportedHandler, // Sixel
+    // Pocket SSH: device control (DCS, including Sixel), application program
+    // (APC), privacy message (PM) and start of string (SOS) strings are
+    // consumed and dropped. Upstream had no handler for them, so their
+    // contents were printed on the screen.
+    'P'.charCode: _escHandleIgnoredString,
+    '_'.charCode: _escHandleIgnoredString,
+    '^'.charCode: _escHandleIgnoredString,
+    'X'.charCode: _escHandleIgnoredString,
     // 'c'.charCode: _unsupportedHandler,
     // '#'.charCode: _unsupportedHandler,
     '('.charCode: _escHandleDesignateCharset0, //  SCS - G0
@@ -110,6 +129,38 @@ class EscapeParser {
     '>'.charCode: _escHandleResetAppKeypadMode, // TODO: Normal Keypad
     '='.charCode: _escHandleSetAppKeypadMode, // TODO: Application Keypad
   });
+
+  /// Pocket SSH: skips a DCS, APC, PM or SOS string. It ends at ST
+  /// (`ESC \`). As in the VT500 state machine, CAN or SUB cancels it, and an
+  /// ESC followed by anything else ends it and starts a new sequence, so an
+  /// interrupted string does not hide what follows.
+  bool _escHandleIgnoredString() {
+    _inIgnoredString = true;
+    _skipIgnoredString();
+    return true;
+  }
+
+  /// Consumes string data. Returns false when the data ran out before the
+  /// string ended (a trailing ESC is left unconsumed, for the next chunk).
+  bool _skipIgnoredString() {
+    while (_queue.isNotEmpty) {
+      final char = _queue.consume();
+      if (char == 0x18 || char == 0x1a) {
+        _inIgnoredString = false;
+        return true;
+      }
+      if (char != Ascii.ESC) continue;
+      if (_queue.isEmpty) {
+        _queue.rollback(1);
+        return false;
+      }
+      final next = _queue.consume();
+      if (next != Ascii.backslash) _queue.rollback(next == Ascii.ESC ? 1 : 2);
+      _inIgnoredString = false;
+      return true;
+    }
+    return false;
+  }
 
   /// `ESC 7` Save Cursor (DECSC)
   ///

@@ -1,0 +1,1 @@
+1.6.4: no more stray text in zellij. A line like 26661nChUKEGRp… that appeared and disappeared was a message zellij sends the terminal, which is now read and dropped instead of printed, as other terminals do.
