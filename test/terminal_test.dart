@@ -1328,6 +1328,21 @@ void main() {
     await closeHome(tester, sessions);
   }, skip: python == null);
 
+  testWidgets('a character cut off with the connection does not show after the message', (tester) async {
+    final p = await proxy(tester);
+    final sessions = await home(tester);
+    final s = sessions.open(Host(id: 'h-px', hostname: '127.0.0.1', port: p.port, username: 'cut', password: 'pw'));
+    await until(tester, () => s.status == SessionStatus.connected);
+    await until(tester, () => screenText(s).contains('cut here'));
+    expect(screenText(s), contains('cut here'));
+    p.drop();
+    await overTime(tester, () => s.status != SessionStatus.connected, seconds: 5);
+    await settle(tester);
+    expect(screenText(s), matches(RegExp(r'cut here\nConnection \w+')));
+    expect(screenText(s), isNot(contains('\uFFFD')));
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
   testWidgets('leaving again at once, a hung attempt is not started again off screen', (tester) async {
     final p = await proxy(tester);
     final sessions = await home(tester);

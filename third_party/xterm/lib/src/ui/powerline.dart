@@ -92,3 +92,23 @@ abstract class Powerline {
       ..restore();
   }
 }
+
+/// Draws the medium triangles U+23F4 to U+23F7 (left, right, up, down), which
+/// phone fonts don't have either. Claude Code marks its mode with two of them.
+abstract class MediumTriangle {
+  static bool draws(int charCode) => charCode >= 0x23F4 && charCode <= 0x23F7;
+
+  static void paint(Canvas canvas, Rect cell, int charCode, Color color) {
+    assert(draws(charCode));
+    final c = cell.center;
+    // Half its base, and half its height from there to the tip.
+    final base = cell.width * .45, tip = cell.width * .4;
+    final points = switch (charCode) {
+      0x23F4 => [Offset(tip, -base), Offset(-tip, 0), Offset(tip, base)],
+      0x23F5 => [Offset(-tip, -base), Offset(tip, 0), Offset(-tip, base)],
+      0x23F6 => [Offset(-base, tip), Offset(0, -tip), Offset(base, tip)],
+      _ => [Offset(-base, -tip), Offset(0, tip), Offset(base, -tip)],
+    };
+    canvas.drawPath(Path()..addPolygon([for (final p in points) c + p], true), Paint()..color = color);
+  }
+}

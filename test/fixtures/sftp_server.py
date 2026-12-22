@@ -82,6 +82,12 @@ def screens_process(folder):
                     await asyncio.sleep(0.1)
             except Exception:
                 return
+        if user == "cut":
+            # A box line (3 bytes) of which only 2 have arrived.
+            process.channel.set_encoding(None)
+            process.stdout.write(b"cut here\xe2\x94")
+            await process.channel.wait_closed()
+            return
         size = process.term_size
         print(f"SIZE {user} {size[0]} {size[1]}", flush=True)
         process.stdout.write(load_screen(f"{folder}/{user}.txt"))
