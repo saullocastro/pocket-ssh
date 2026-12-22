@@ -39,6 +39,12 @@ class EscapeParser {
   /// of a few megabytes.
   var _inIgnoredString = false;
 
+  /// Pocket SSH: forgets an escape sequence that has not ended yet.
+  void cancel() {
+    _queue.reset();
+    _inIgnoredString = false;
+  }
+
   void _process() {
     while (_queue.isNotEmpty) {
       if (_inIgnoredString) {

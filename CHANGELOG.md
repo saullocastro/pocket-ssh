@@ -2,7 +2,13 @@
 
 Newest first. Each `## X.Y.Z (date)` section becomes the notes of the GitHub Release for `vX.Y.Z`.
 
-## 1.6.4 (2026-12-21)
+## 1.6.5 (2026-12-22)
+
+- **The arrows in zellij's bars are drawn, instead of small boxes.** Zellij puts Powerline separators between its tabs and key hints: characters that only fonts patched for terminals have, so phones showed a box for each. The app now draws them itself (U+E0B0 to U+E0BF: arrows, half circles and slants, solid and thin, as tmux themes, shell prompts and vim's status lines use too), filling the cell exactly at any text size. Other icons from patched fonts still need such a font.
+- When the network dies while the server is opening the shell after a login, coming back to the app starts a new attempt once the server has been silent for 30 s more. Before, it always waited out the 60 s limit.
+- When a connection drops in the middle of an escape sequence, such as one of zellij's messages or a window title, *Connection closed* starts on a line of its own, and nothing of it is lost.
+
+## 1.6.4 (2026-12-22)
 
 - **No more stray text in zellij.** Zellij sends the terminal it runs in a message for an outer zellij (a "device control string" holding the session name); the app's terminal didn't know such strings and printed their contents, a line like `26661nChUKEGRpbGlnZW50…`, until zellij drew over it. Device control strings (including Sixel images), and the related application, privacy and start-of-string strings (`ESC P`, `ESC _`, `ESC ^`, `ESC X`), are now read and dropped, as other terminals do, even when split across network packets, and quickly even for a large image. One interrupted by another escape sequence, or cancelled, does not hide what follows it.
 

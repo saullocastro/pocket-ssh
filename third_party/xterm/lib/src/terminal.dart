@@ -229,6 +229,11 @@ class Terminal with Observable implements TerminalState, EscapeHandler {
     notifyListeners();
   }
 
+  /// Pocket SSH: forgets an escape sequence that has not ended yet, for when
+  /// the connection it was arriving on is gone. What is written next would
+  /// otherwise be taken for the rest of it.
+  void cancelSequence() => _parser.cancel();
+
   /// Sends a key event to the underlying program.
   ///
   /// See also:

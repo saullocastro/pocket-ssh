@@ -74,4 +74,21 @@ void main() {
     expect(screen(t).first, 'ab');
     expect(watch.elapsed, lessThan(const Duration(seconds: 5)));
   });
+
+  test('an ESC held back at the end of a packet is read with the next one', () {
+    final t = written(['a\x1bPjunk\x1b', '[31mb\x1b[0m\x1bPjunk\x1b', '\x1b[31mc']);
+    expect(screen(t).first, 'abc');
+    expect(t.buffer.lines[0].getForeground(1), CellColor.named | NamedColor.red);
+    expect(t.buffer.lines[0].getForeground(2), CellColor.named | NamedColor.red);
+  });
+
+  test('a sequence cut off with its connection does not eat what is written next', () {
+    for (final cut in ['\x1b', '\x1b[3', '\x1b]0;tit', '\x1bP26661nChUK', '\x1bPjunk\x1b']) {
+      final t = written(['a$cut']);
+      t.cancelSequence();
+      t.write('\r\n\x1b[31mclosed');
+      expect(screen(t).take(2), ['a', 'closed'], reason: 'after ${cut.replaceAll('\x1b', 'ESC ')}');
+      expect(t.buffer.lines[1].getForeground(0), CellColor.named | NamedColor.red);
+    }
+  });
 }
