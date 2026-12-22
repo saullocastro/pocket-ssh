@@ -12,7 +12,7 @@ import subprocess
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-APP_NAME = "Pocket SSH"
+APP_NAME = "Pocket SSH test"
 ORG = "io.github.saullocastro"
 
 
@@ -54,6 +54,9 @@ def main() -> None:
     # POCKET_SSH_UNSIGNED leaves the APK unsigned, for F-Droid to sign.
     gradle = ROOT / "android/app/build.gradle.kts"
     text = gradle.read_text(encoding="utf-8")
+    text, n = re.subn(r'applicationId = "[^"]*"', 'applicationId = "io.github.saullocastro.pocket_ssh_test"', text)
+    if n != 1:
+        sys.exit("applicationId not found")
     if "POCKET_SSH_KEYSTORE" not in text:
         debug = 'signingConfig = signingConfigs.getByName("debug")'
         if text.count(debug) != 1 or text.count("\n    buildTypes {") != 1:
