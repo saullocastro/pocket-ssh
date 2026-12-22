@@ -2,6 +2,12 @@
 
 Newest first. Each `## X.Y.Z (date)` section becomes the notes of the GitHub Release for `vX.Y.Z`.
 
+## 1.6.6 (2026-12-22)
+
+- **The licence is now BSD 3-Clause** instead of MIT. You may still use, change and share the app freely; new is that the authors' names may not be used to promote products made from it without permission. Versions up to 1.6.5 stay under the MIT License, and so does the app's copy of xterm.dart.
+- **The two small boxes at the bottom left in Claude Code are gone.** Claude Code marks its mode with triangles that phone fonts don't have (U+23F4 to U+23F7); the app now draws them itself, as it does the arrows in zellij's bars.
+- When a connection drops in the middle of a character, no stray `�` shows after the message about it.
+
 ## 1.6.5 (2026-12-22)
 
 - **The arrows in zellij's bars are drawn, instead of small boxes.** Zellij puts Powerline separators between its tabs and key hints: characters that only fonts patched for terminals have, so phones showed a box for each. The app now draws them itself (U+E0B0 to U+E0BF: arrows, half circles and slants, solid and thin, as tmux themes, shell prompts and vim's status lines use too), filling the cell exactly at any text size. Other icons from patched fonts still need such a font.

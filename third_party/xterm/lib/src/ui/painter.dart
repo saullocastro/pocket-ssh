@@ -175,10 +175,14 @@ class TerminalPainter {
     final charCode = cellData.content & CellContent.codepointMask;
     if (charCode == 0) return;
 
-    // Pocket SSH: Powerline separators are drawn as shapes, as phone fonts
-    // don't have them.
+    // Pocket SSH: Powerline separators and medium triangles are drawn as
+    // shapes, as phone fonts don't have them.
     if (Powerline.draws(charCode)) {
       Powerline.paint(canvas, offset & _cellSize, charCode, _resolveTextColor(cellData));
+      return;
+    }
+    if (MediumTriangle.draws(charCode)) {
+      MediumTriangle.paint(canvas, offset & _cellSize, charCode, _resolveTextColor(cellData));
       return;
     }
 

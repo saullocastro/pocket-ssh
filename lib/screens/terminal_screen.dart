@@ -947,8 +947,15 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
       }
 
       const decoder = Utf8Decoder(allowMalformed: true);
-      session.stdout.cast<List<int>>().transform(decoder).listen(_terminal.write);
-      session.stderr.cast<List<int>>().transform(decoder).listen(_terminal.write);
+      // A character cut off with the connection comes out as a lone U+FFFD
+      // when the stream ends, after the message that it closed: not shown.
+      void show(String text) {
+        final over = gen != _generation || _status != _Status.connected;
+        if (!over || text != '\uFFFD') _terminal.write(text);
+      }
+
+      session.stdout.cast<List<int>>().transform(decoder).listen(show);
+      session.stderr.cast<List<int>>().transform(decoder).listen(show);
 
       // The shell ended by itself (the server said how), soon after the
       // login: see [_quickExit].

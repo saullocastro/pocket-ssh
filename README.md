@@ -156,4 +156,4 @@ The APK is signed with the release key, which lives only in the repository's Act
 
 ## License
 
-MIT
+[BSD 3-Clause](LICENSE). Versions up to 1.6.5 were released under the MIT License. The copy of xterm.dart in `third_party/xterm` has its own [MIT License](third_party/xterm/LICENSE).

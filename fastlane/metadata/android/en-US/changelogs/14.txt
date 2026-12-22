@@ -1,0 +1,1 @@
+1.6.6: the licence is now BSD 3-Clause instead of MIT. The triangles with which Claude Code marks its mode are drawn, instead of two small boxes at the bottom left. When a connection drops in the middle of a character, no stray sign shows after the message about it.
