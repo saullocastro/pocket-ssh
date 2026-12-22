@@ -219,7 +219,7 @@ class _HostListScreenState extends State<HostListScreen> {
                   context: context,
                   applicationName: 'Pocket SSH',
                   applicationVersion: appVersion,
-                  applicationLegalese: 'MIT License',
+                  applicationLegalese: 'BSD 3-Clause License',
                   children: const [
                     SizedBox(height: 12),
                     Text('A free SSH terminal. Hosts, passwords and keys are '

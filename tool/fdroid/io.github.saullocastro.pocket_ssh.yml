@@ -6,7 +6,7 @@
 Categories:
   - Internet
   - System
-License: MIT
+License: BSD-3-Clause
 AuthorName: Claude (Anthropic) and Saullo G. P. Castro
 SourceCode: https://github.com/saullocastro/pocket-ssh
 IssueTracker: https://github.com/saullocastro/pocket-ssh/issues

@@ -40,4 +40,4 @@
 
 <p>A full xterm-256color terminal: vim, htop, tmux, nano and mc work, with colours, mouse support, scrollback and copy and paste.</p>
 
-<p>Source code, under the MIT license: https://github.com/saullocastro/pocket-ssh</p>
+<p>Source code, under the BSD 3-Clause license: https://github.com/saullocastro/pocket-ssh</p>
