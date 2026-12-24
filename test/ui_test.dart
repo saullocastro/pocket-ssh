@@ -15,6 +15,7 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   final storage = <String, String>{};
   var unreadable = 0; // reads of the hosts that fail
+  var unwritable = false;
 
   setUp(() {
     storage.clear();
@@ -31,6 +32,7 @@ void main() {
             }
             return storage[key];
           case 'write':
+            if (key == 'hosts_v1' && unwritable) throw PlatformException(code: 'locked');
             storage[key!] = args['value'] as String;
             return null;
           case 'delete':
@@ -80,6 +82,46 @@ void main() {
     await tester.pumpAndSettle();
     expect([for (final h in await Store.loadHosts()) h.hostname], ['example.org', 'hpc.example.org']);
     expect(find.text('ana@example.org'), findsWidgets);
+  });
+
+  testWidgets('a host that could not be deleted keeps what is stored for it', (tester) async {
+    storage['hosts_v1'] = '[{"id":"1","hostname":"example.org","username":"ana"}]';
+    storage['pref_font_1'] = '12';
+    await tester.pumpWidget(const PocketSshApp());
+    await tester.pumpAndSettle();
+    Future<void> delete() async {
+      await tester.tap(find.byTooltip('More'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Delete'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'Delete'));
+      await tester.pumpAndSettle();
+    }
+
+    unwritable = true;
+    await delete();
+    expect(find.text('ana@example.org'), findsWidgets);
+    expect(storage['pref_font_1'], '12');
+    unwritable = false;
+    await delete();
+    expect(find.text('ana@example.org'), findsNothing);
+    expect(storage.containsKey('pref_font_1'), isFalse);
+  });
+
+  testWidgets('open sessions are not forgotten because the storage could not be read', (tester) async {
+    storage['hosts_v1'] = '[{"id":"1","hostname":"example.org","username":"ana"}]';
+    storage['pref_open_sessions'] = '{"ids":["1"],"current":"1"}';
+    unreadable = 2; // for the list and for the sessions
+    await tester.pumpWidget(const PocketSshApp());
+    await tester.pumpAndSettle();
+    expect(find.text('Open sessions'), findsNothing);
+    expect(storage['pref_open_sessions'], contains('"1"'));
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  test('a stored message that cannot be made sense of is kept as it is', () async {
+    storage['pref_draft_1'] = 'plain text';
+    expect(await Store.draft('1'), (text: 'plain text', unsent: '', unsure: false));
   });
 
   testWidgets('host form saves a new host with keep-screen-on', (tester) async {

@@ -284,36 +284,41 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
       }
     });
     _draftSaved = draft;
-    _draftChanged();
-    if (draft.unsent.isNotEmpty) {
-      _notice = 'The app was closed right after you sent your message. '
+    if (draft.unsent.isNotEmpty || draft.unsure) {
+      _notice ??= 'This was closed before the server confirmed your message. '
           'It is back in the compose bar, in case it did not arrive.';
-      if (widget.active) _showNotice();
     }
+    _draftChanged();
+    _showNotice();
   }
 
   // ------------------------------------------------------------------ draft
 
-  /// Said once this session is on screen.
+  /// That a message in the compose bar may have arrived already: said once
+  /// this session is on screen, and kept with the draft until then.
   String? _notice;
 
   void _showNotice() {
     final notice = _notice;
-    if (notice == null) return;
+    if (notice == null || !mounted || !widget.active || !_visible) return;
     _notice = null;
     _snack(notice, seconds: 6);
+    _draftChanged();
   }
 
   /// What is kept of the message being written, should the system close the
   /// app meanwhile; null until it has been read.
-  ({String text, String unsent})? _draftSaved;
+  Draft? _draftSaved;
   Timer? _draftTimer;
   Future<void> _draftWrites = Future.value();
 
   /// What would have to be written again: what is in the compose bar, and
   /// messages the server hasn't confirmed.
-  ({String text, String unsent}) get _draft =>
-      (text: _compose.text, unsent: _unconfirmed.map((m) => m.text).join('\n\n'));
+  Draft get _draft => (
+        text: _compose.text,
+        unsent: _unconfirmed.map((m) => m.text).join('\n\n'),
+        unsure: _notice != null && _compose.text.trim().isNotEmpty,
+      );
 
   void _draftChanged() {
     if (_draftSaved == null || _draft == _draftSaved) return;
@@ -328,8 +333,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     if (_draftSaved == null || draft == _draftSaved) return;
     _draftSaved = draft;
     final id = h.id;
-    _draftWrites =
-        _draftWrites.then((_) => Store.setDraft(id, text: draft.text, unsent: draft.unsent)).catchError((Object _) {});
+    _draftWrites = _draftWrites.then((_) => Store.setDraft(id, draft)).catchError((Object _) {});
   }
 
   /// Ctrl or Alt. The keyboard starts anew, or it would send the space after
@@ -700,6 +704,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
       _syncWakelock();
       return;
     }
+    _showNotice();
     if (wasVisible && state != AppLifecycleState.resumed) {
       // Another app took the focus, this one still on screen (split
       // screen, the notification shade): nothing to pick up yet.
@@ -1540,14 +1545,14 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     final insertedOnly = _unconfirmed.any((m) => !m.enter);
     _unconfirmed.clear();
     if (!mounted) return;
-    final draft = _compose.text;
-    _compose.text = draft.trim().isEmpty ? unsent : '$unsent\n\n$draft';
-    setState(() => _composeOpen = true);
     // Text inserted without Enter that did arrive is still on the
     // program's input line (zellij keeps it): sending it again would
     // double it.
-    _snack(insertedOnly ? '$message Text inserted without Enter may also still be on the program\'s input line.' : message,
-        seconds: 6);
+    _notice = insertedOnly ? '$message Text inserted without Enter may also still be on the program\'s input line.' : message;
+    final draft = _compose.text;
+    _compose.text = draft.trim().isEmpty ? unsent : '$unsent\n\n$draft';
+    setState(() => _composeOpen = true);
+    _showNotice();
   }
 
   /// A message is on its way (its Enter follows the text shortly).

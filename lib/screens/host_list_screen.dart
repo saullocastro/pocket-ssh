@@ -46,14 +46,17 @@ class _HostListScreenState extends State<HostListScreen> {
 
   /// Changes the saved hosts with [change], read afresh: a session open
   /// with one may have changed it (Keep screen on).
-  Future<void> _change(void Function(List<Host> hosts) change) async {
+  /// Whether that worked.
+  Future<bool> _change(void Function(List<Host> hosts) change) async {
     try {
       final hosts = await Store.loadHosts();
       change(hosts);
       await Store.saveHosts(hosts);
       if (mounted) setState(() => _hosts = hosts);
+      return true;
     } catch (e) {
       _snack('Could not save the hosts: $e');
+      return false;
     }
   }
 
@@ -98,8 +101,7 @@ class _HostListScreenState extends State<HostListScreen> {
       ),
     );
     if (ok != true) return;
-    await _change((hosts) => hosts.removeWhere((h) => h.id == host.id));
-    await Store.forget(host.id);
+    if (await _change((hosts) => hosts.removeWhere((h) => h.id == host.id))) await Store.forget(host.id);
   }
 
   Future<void> _duplicate(Host host) async {

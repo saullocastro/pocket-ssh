@@ -5,6 +5,11 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import '../models/host.dart';
 
+/// A message not sent yet: what is in the compose bar, the messages sent that
+/// the server hadn't confirmed, and whether some of the text was one of those
+/// and the user hasn't been told.
+typedef Draft = ({String text, String unsent, bool unsure});
+
 /// Everything is kept in the platform's secure storage: the iOS Keychain
 /// and, on Android, values encrypted with a key held in the Android Keystore.
 class Store {
@@ -58,18 +63,25 @@ class Store {
   /// meanwhile. Not for a host that isn't saved, such as a quick connection:
   /// it never comes back.
   ///
-  /// [unsent]: messages sent that the server hadn't confirmed.
-  static Future<({String text, String unsent})> draft(String id) async {
+  static Future<Draft> draft(String id) async {
     final raw = await pref('draft_$id');
-    if (raw == null) return (text: '', unsent: '');
-    final j = jsonDecode(raw) as Map<String, dynamic>;
-    return (text: j['text'] as String? ?? '', unsent: j['unsent'] as String? ?? '');
+    if (raw == null) return (text: '', unsent: '', unsure: false);
+    try {
+      final j = jsonDecode(raw) as Map<String, dynamic>;
+      return (
+        text: j['text'] as String? ?? '',
+        unsent: j['unsent'] as String? ?? '',
+        unsure: j['unsure'] as bool? ?? false,
+      );
+    } catch (_) {
+      return (text: raw, unsent: '', unsure: false);
+    }
   }
 
-  static Future<void> setDraft(String id, {required String text, required String unsent}) async {
-    if (text.trim().isEmpty && unsent.isEmpty) return removePref('draft_$id');
+  static Future<void> setDraft(String id, Draft draft) async {
+    if (draft.text.trim().isEmpty && draft.unsent.isEmpty) return removePref('draft_$id');
     if ((await loadHosts()).any((h) => h.id == id)) {
-      await setPref('draft_$id', jsonEncode({'text': text, 'unsent': unsent}));
+      await setPref('draft_$id', jsonEncode({'text': draft.text, 'unsent': draft.unsent, 'unsure': draft.unsure}));
     }
   }
 

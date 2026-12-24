@@ -2579,6 +2579,18 @@ void main() {
     return home(tester);
   }
 
+  /// The app closed by the system while it is away; [home] starts it again.
+  Future<void> closedBySystem(WidgetTester tester) async {
+    await tester.pump(const Duration(seconds: 11));
+    final kept = Map.of(storage); // what this one does from here on never happened
+    await comeBack(tester);
+    await tester.pumpWidget(const SizedBox());
+    await settle(tester, rounds: 3);
+    storage
+      ..clear()
+      ..addAll(kept);
+  }
+
   testWidgets('sessions open when the system closed the app open again, the same one on screen', (tester) async {
     await Store.saveHosts([hostFor('shell'), hostFor('mouse'), hostFor('wide')]);
     var sessions = await home(tester);
@@ -2707,6 +2719,87 @@ void main() {
     await closeHome(tester, sessions);
   }, skip: python == null);
 
+  testWidgets('a message put back while the app was away keeps its note until it was seen', (tester) async {
+    final p = await proxy(tester);
+    final host = Host(id: 'h-px', hostname: '127.0.0.1', port: p.port, username: 'shell', password: 'pw');
+    await Store.saveHosts([host, hostFor('wide')]);
+    var sessions = await home(tester);
+    final s = sessions.open(host);
+    await until(tester, () => s.status == SessionStatus.connected);
+    var field = await composeOpen(tester);
+    await tester.runAsync(() => p.mode('downhold'));
+    await settle(tester);
+    await send(tester, field, 'deploy it now');
+    // Away, the connection drops, and then the system closes the app.
+    await goAway(tester);
+    await tester.runAsync(() => p.mode('stall'));
+    p.drop();
+    await settle(tester);
+    expect(s.status, isNot(SessionStatus.connected));
+    expect(tester.widget<TextField>(field).controller!.text, 'deploy it now');
+    await closedBySystem(tester);
+    // Another session is on screen: nothing is said yet, nor is it forgotten.
+    storage['pref_open_sessions'] = '{"ids":["h-px","h-wide"],"current":"h-wide"}';
+    await tester.runAsync(() => p.mode('ok'));
+    for (var i = 0; i < 2; i++) {
+      sessions = await home(tester);
+      expect(sessions.length, 2);
+      await until(tester, () => sessions.all.every((s) => s.status == SessionStatus.connected));
+      expect(find.textContaining('in case it did not arrive'), findsNothing);
+      await tester.pump(const Duration(seconds: 3));
+      if (i == 0) {
+        await goAway(tester);
+        await closedBySystem(tester);
+      }
+    }
+    sessions.forHost('h-px')!.show();
+    await tester.pump();
+    await tester.pump();
+    expect(find.textContaining('in case it did not arrive'), findsOneWidget);
+    field = find.widgetWithText(TextField, 'Write a message…').hitTestable();
+    expect(tester.widget<TextField>(field).controller!.text, 'deploy it now');
+    // Said once.
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pump();
+    expect((await Store.draft('h-px')), (text: 'deploy it now', unsent: '', unsure: false));
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('a message put back in a session in the background, or with the app away, says so later', (tester) async {
+    final p = await proxy(tester);
+    final sessions = await home(tester);
+    final s = await throughProxy(tester, sessions, p.port);
+    final field = await composeOpen(tester);
+    await tester.runAsync(() => p.mode('stall'));
+    await send(tester, field, 'first');
+    final other = await openSession(tester, sessions, 'shell');
+    p.drop();
+    await overTime(tester, () => s.status != SessionStatus.connected, seconds: 5);
+    expect(find.textContaining('in case it did not arrive'), findsNothing);
+    await tester.runAsync(() => p.mode('ok'));
+    s.show();
+    await tester.pump();
+    await tester.pump();
+    expect(find.textContaining('in case it did not arrive'), findsOneWidget);
+    await overTime(tester, () => false, seconds: 8);
+    await until(tester, () => s.status == SessionStatus.connected);
+    expect(find.textContaining('in case it did not arrive'), findsNothing);
+
+    await tester.runAsync(() => p.mode('stall'));
+    await send(tester, field.hitTestable(), 'second');
+    await goAway(tester);
+    p.drop();
+    await settle(tester);
+    await tester.pump(const Duration(seconds: 10));
+    await tester.runAsync(() => p.mode('ok'));
+    await comeBack(tester);
+    await tester.pump();
+    expect(find.textContaining('in case it did not arrive'), findsOneWidget);
+    await until(tester, () => s.status == SessionStatus.connected);
+    other.close();
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
   testWidgets('a session disconnected by hand stays so; one the network dropped comes back', (tester) async {
     await Store.saveHosts([hostFor('shell'), hostFor('wide')]);
     var sessions = await home(tester);
@@ -2733,6 +2826,7 @@ void main() {
       ..addAll(crashed);
     sessions = await home(tester);
     expect(sessions.isEmpty, isTrue);
+    expect(find.textContaining('were not opened again'), findsOneWidget);
     // Just the once.
     await openSession(tester, sessions, 'shell');
     await goAway(tester); // closed in the background: it did run
@@ -2793,7 +2887,7 @@ void main() {
     await closeHome(tester, sessions);
 
     await Store.saveHosts([hostFor('wide')]);
-    await Store.setDraft('h-wide', text: 'secret plans', unsent: '');
+    await Store.setDraft('h-wide', (text: 'secret plans', unsent: '', unsure: false));
     expect(storage.keys, contains('pref_draft_h-wide'));
     storage['pref_font_h-wide'] = '12';
     final again = await home(tester);
@@ -3002,9 +3096,12 @@ void main() {
 
   testWidgets('the copies of picked files stay while others are needed', (tester) async {
     noUploads();
+    final left = FakePicker(const []);
+    FilePickerPlatform.instance = left;
     final sessions = await home(tester);
     await openSession(tester, sessions, 'shell');
     await composeOpen(tester);
+    expect(left.cleared, 1, reason: 'those left by an app that was closed');
     PickedCopies.hold(); // someone is picking, or uploading in Files
     final picker = await pick(tester, [PickedFile('a.txt', [1])], what: 'File');
     await until(tester, () => message(tester).contains('a.txt'));

@@ -45,9 +45,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   /// Not if the app ended right after it did this the last time: whatever a
   /// session shows could then end it at each start, with no way out.
   Future<void> _reopen() async {
+    var read = false;
     try {
       final last = await Store.openSessions();
-      if (last.ids.isNotEmpty && !await Store.reopening()) {
+      if (last.ids.isNotEmpty && await Store.reopening()) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('The sessions were not opened again: the app ended right after it did that last time.'),
+          duration: Duration(seconds: 6),
+        ));
+      } else if (last.ids.isNotEmpty) {
         await Store.setReopening(true);
         if (!mounted) return;
         _reopened = Timer(const Duration(seconds: 10), _reopenedWell);
@@ -65,12 +72,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         final show = touched ? before : shown;
         show == null ? _sessions.showList() : _sessions.show(show);
       }
+      read = true;
     } catch (_) {
       // Then the list of hosts, as ever.
     }
     if (!mounted) return;
     if (_reopened == null) Store.setReopening(false).catchError((Object _) {});
-    _saved = '';
+    // What couldn't be read stays, until a session is opened: it may work
+    // the next time.
+    _saved = read ? '' : _open;
     _saveOpen();
   }
 
@@ -89,18 +99,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (state == AppLifecycleState.paused) _reopenedWell();
   }
 
+  List<String> get _openIds => [
+        for (final s in _sessions.all)
+          if (!s.disconnected) s.host.id,
+      ];
+  String get _open => '$_openIds ${_sessions.current?.host.id}';
+
   /// Keeps which sessions are open, for [_reopen].
   void _saveOpen() {
-    if (_saved == null) return;
-    final ids = [
-      for (final s in _sessions.all)
-        if (!s.disconnected) s.host.id,
-    ];
-    final current = _sessions.current?.host.id;
-    final now = '$ids $current';
-    if (now == _saved) return;
+    final now = _open;
+    if (_saved == null || now == _saved) return;
     _saved = now;
-    Store.setOpenSessions(ids, current).catchError((Object _) {});
+    Store.setOpenSessions(_openIds, _sessions.current?.host.id).catchError((Object _) {});
   }
 
   @override
