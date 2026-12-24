@@ -380,6 +380,7 @@ void main() {
             view.currentState!.forgetTyped();
             done += typed;
             typed = '';
+            await t.pump(); // the system has heard of it: the 0.2 s begin now
             await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 201)));
             continue;
         }
@@ -472,6 +473,11 @@ void main() {
     expect(isOwnQuestion('> about the token: ', 'about the token: '), isTrue);
     expect(isOwnQuestion('> and now about the to ken: ', 'and now about the token: i'), isTrue);
     expect(isOwnQuestion('[sudo] password for me: ', 'pa:ss'), isFalse);
+    // Slow to show, with another colon typed since.
+    expect(isOwnQuestion('> the token: ', 'the token: https://x'), isTrue);
+    // Typed ahead of the prompt: its colon is not that of the prompt.
+    expect(isOwnQuestion('[sudo] password for me: ', ':secret'), isFalse);
+    expect(isOwnQuestion('the token: x Password: ', 'the token: x'), isFalse);
     expect(isOwnQuestion('Password: ', ''), isFalse);
     expect(isOwnQuestion('Password: ', 'y'), isFalse);
   });

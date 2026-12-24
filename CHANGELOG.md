@@ -2,6 +2,16 @@
 
 Newest first. Each `## X.Y.Z (date)` section becomes the notes of the GitHub Release for `vX.Y.Z`.
 
+## 1.7.0 (2026-12-24)
+
+- **Attach a photo or a file to a message.** The paperclip in the compose bar uploads what you pick to the folder `pocket-ssh-files` in your home folder on the server (made for you alone, if it isn't there) and puts the path in the message, for the agent to read. If the connection drops on the way, the file waits and is sent again once it is back. *Send* waits for the file, and ✕ gives it up. Nothing on the server is replaced: a second `plot.png` becomes `plot-2.png`. An iPhone's photos go as JPEG.
+- **A message you are writing survives.** Phones close apps in the background to have room for others. What is in the compose bar is now kept for each saved host and is there again when you come back. So is a message the server hadn't confirmed yet, with a note that it may have arrived. (The note about a message put back after a drop now also waits for you to see it, if the session or the app was in the background.)
+- **So do the open sessions.** When the phone closed the app, opening it again opens the same sessions and shows the one you were in: with a startup command, back in the same zellij session. Sessions you closed or disconnected yourself stay so.
+- **Links in the terminal:** *Links…* in the ⋮ menu lists the web addresses in the terminal, to open in the browser or copy. Long ones that a program such as Claude Code broke over several lines are put together, also within a pane of zellij, and so are links that are hidden behind a text.
+- A connection that dies without a word during a file transfer is noticed after a minute of silence, instead of when the phone's network gives up, which can take a quarter of an hour.
+- Word suggestions: a question you type yourself, such as "the token: …", is told from a password prompt also when the screen lags behind, and a password that begins with a colon no longer turns the suggestions on.
+- Deleting a host also deletes what was remembered for it (text size, width, last folder, message).
+
 ## 1.6.7 (2026-12-24)
 
 - **The keyboard suggests and completes words in the terminal**, and takes swiped words on Android. What you write still goes to the server letter by letter, as you type it; a word you pick takes the place of the letters before it. On Android the keyboard is asked to change nothing by itself. Turn it off with *Word suggestions* in the terminal's ⋮ menu if a program does something at each key, such as vim. On iPhone it starts off, because iPhones only suggest words together with autocorrection. There are none at the usual prompts for a password, passphrase or code, which the app knows by their words; turn them off yourself for others. The keyboard is always asked not to learn from what you type in the terminal.

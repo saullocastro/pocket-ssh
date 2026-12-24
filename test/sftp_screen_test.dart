@@ -8,12 +8,20 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:pocket_ssh/screens/sftp_screen.dart';
+import 'package:pocket_ssh/services/attachments.dart';
 import 'package:share_plus/share_plus.dart' show XFile;
 
 /// A file picker that hands back [files].
 class _FakePicker extends FilePickerPlatform {
   _FakePicker(this.files);
   final List<PlatformFile> files;
+  int cleared = 0;
+  @override
+  Future<bool?> clearTemporaryFiles() async {
+    cleared++;
+    return true;
+  }
+
   @override
   Future<List<PlatformFile>> pickFiles({
     String? dialogTitle,
@@ -198,7 +206,8 @@ void main() {
     var suspects = 0;
     final data = StreamController<Uint8List>();
     final saved = FilePickerPlatform.instance;
-    FilePickerPlatform.instance = _FakePicker([_SlowFile('slow.bin', data)]);
+    final picker = _FakePicker([_SlowFile('slow.bin', data)]);
+    FilePickerPlatform.instance = picker;
     addTearDown(() => FilePickerPlatform.instance = saved);
     await tester.pumpWidget(
       MaterialApp(
@@ -221,6 +230,11 @@ void main() {
     await settle(tester);
     expect(find.text('Cancel'), findsOneWidget);
 
+    // A file sent from a compose bar meanwhile leaves the copies alone.
+    PickedCopies.hold();
+    PickedCopies.release();
+    expect(picker.cleared, 0);
+
     // The server answers slowly (here: not at all for a moment).
     Process.killPid(server.pid, ProcessSignal.sigstop);
     addTearDown(() => Process.killPid(server.pid, ProcessSignal.sigcont));
@@ -239,6 +253,7 @@ void main() {
       ..close();
     await settle(tester);
     expect(find.text('Cancel'), findsNothing);
+    expect(picker.cleared, 1);
     // It went to the folder it was started in.
     expect(File('${root.path}/slow.bin').readAsBytesSync(), [1, 2, 3, 4]);
     expect(suspects, 0);

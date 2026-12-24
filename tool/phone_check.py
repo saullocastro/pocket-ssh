@@ -116,11 +116,16 @@ KEYBOARD = """package io.github.saullocastro.pocket_ssh
 import android.inputmethodservice.InputMethodService
 import android.view.WindowManager
 import android.widget.Button
+import android.widget.FrameLayout
 
 class FloatingKeyboard : InputMethodService() {
-    override fun onCreateInputView() = Button(this).apply {
-        text = "hide me"
-        setOnClickListener { requestHideSelf(0) }
+    // High enough for its key to be above the buttons of Android.
+    override fun onCreateInputView() = FrameLayout(this).apply {
+        minimumHeight = 900
+        addView(Button(context).apply {
+            text = "hide me"
+            setOnClickListener { requestHideSelf(0) }
+        })
     }
 
     override fun onEvaluateFullscreenMode() = false

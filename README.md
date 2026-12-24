@@ -20,11 +20,12 @@ One Flutter codebase, no ads, no accounts, no tracking: everything stays on your
 - **Several connections open at once**: Back from a terminal goes to the host list and leaves the session open. Open sessions are listed at the top; a button in the terminal switches between them, and marks the one whose program rang the bell (an agent waiting for you).
 - **Built for long-running sessions in zellij, tmux or screen**:
   - A per-host **startup command** with one-tap presets, so every login lands back in your session (`zellij attach --create main`).
-  - **Automatic reconnection** when the network drops and when you return to the app, which then re-attaches through the startup command.
+  - **Automatic reconnection** when the network drops and when you return to the app, which then re-attaches through the startup command. If the phone closed the app meanwhile, the sessions that were open are opened again.
   - **Keep screen on**, a per-host option (also in the terminal's ⋮ menu), so the screen stays awake while you watch a session.
 - **Files over SFTP**: browse the server's folders, upload from the phone, download to the phone or share, rename, delete, new folder, and *Copy path* to paste into a message to an agent. Uses the terminal's connection, so there is no second login. If the server stops answering (after a network switch, say), it has the terminal check the connection and reconnect.
-- **Compose bar** for writing to command-line agents such as Claude Code. It's a normal text box with autocorrect and voice dictation. A multi-line message goes in as one paste, followed by Enter. Hold the send button to insert the text without Enter.
+- **Compose bar** for writing to command-line agents such as Claude Code. It's a normal text box with autocorrect and voice dictation. A multi-line message goes in as one paste, followed by Enter. Hold the send button to insert the text without Enter. The paperclip attaches a photo or a file: it is uploaded, and its path put in the message. A message you haven't sent is still there after the phone closed the app.
 - The phone **vibrates on the terminal bell**, for example when an agent is waiting for you.
+- **Links**: *Links…* in the ⋮ menu lists the web addresses in the terminal, to open or copy, also those broken over several lines.
 - Copy and paste, and a font size and terminal width remembered for each host.
 - Secrets are kept in the **iOS Keychain** and, on Android, encrypted with a key held in the **Android Keystore**.
 
@@ -98,7 +99,8 @@ The use this app was designed around is checking in on Claude agents running in 
 - **With tmux instead of zellij:** turn its mouse on (`set -g mouse on` in `~/.tmux.conf`) so that swiping scrolls. Without it, swipes do nothing in tmux; use **PgUp** and **PgDn** (Ctrl+b then PgUp enters tmux's scrollback).
 - **Several machines:** connect to each from the list; ← goes back to the list without closing anything. When an agent on another machine rings the bell, the phone vibrates and the sessions button lights up; tap it to switch.
 - **Watch an agent work:** turn on *Keep screen on* for the host, or in the ⋮ menu of the terminal, so the phone doesn't lock while you read along.
-- **Hand files to an agent:** in the terminal's ⋮ menu choose *Files (SFTP)*, open the folder, tap **Upload**, then **Copy path** in the snackbar and paste it into your message. To fetch a result, tap the file and choose *Download to phone* (Android) or *Save or share…* (iPhone).
+- **Show the agent a picture or a file:** tap the paperclip in the compose bar and pick it. It goes to `~/pocket-ssh-files` on the server, and its path into your message. Claude Code asks before it reads files outside its project; to allow this folder for good, add `"Read(~/pocket-ssh-files/**)"` to `permissions.allow` in `~/.claude/settings.json`. The files stay there until you delete them.
+- **Put files elsewhere, or fetch them:** in the terminal's ⋮ menu choose *Files (SFTP)*, open the folder, tap **Upload**, then **Copy path** in the snackbar and paste it into your message. To fetch a result, tap the file and choose *Download to phone* (Android) or *Save or share…* (iPhone).
 - **Get notified:** to make your phone vibrate when an agent needs you, set Claude Code's notifications to the terminal bell. Run `/config` and set the notification channel to `terminal_bell`.
 
 **Note:** iOS pauses apps in the background, so the connection usually drops a little after you switch away. When you come back, the app reconnects by itself (with *Reconnect automatically* on), or press Enter. To keep your work running, use zellij, tmux or screen on the server.
@@ -127,6 +129,8 @@ lib/
   screens/known_hosts_screen.dart
   screens/sftp_screen.dart      file browser and transfers
   services/remote_files.dart    SFTP operations, paths, progress
+  services/attachments.dart     files picked for a message, on their way to the server
+  services/links.dart           the web links in the terminal
   widgets/extra_keys.dart       Esc/Tab/Ctrl/Alt/arrows row
   widgets/touch_terminal.dart   taps, swipes, pinch and sideways panning
   widgets/empty_state.dart      what an empty screen shows

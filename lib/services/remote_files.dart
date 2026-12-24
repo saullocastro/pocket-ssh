@@ -43,6 +43,9 @@ class Transfer {
   final int? total;
   int done = 0;
 
+  /// The temporary file an upload is written to, once there is one.
+  String? partial;
+
   /// The data is all sent and the file is being put in place; this step
   /// can't be cancelled.
   bool finishing = false;
@@ -56,6 +59,12 @@ class Transfer {
     if (_cancelled || finishing) return;
     _cancelled = true;
     _cancel.complete();
+  }
+
+  /// Waits for [step] unless the transfer is cancelled first.
+  Future<T> orCancelled<T>(Future<T> step) {
+    step.ignore(); // its late error, if any, is not needed once cancelled
+    return Future.any<T>([step, _cancel.future.then<T>((_) => throw const TransferCancelled())]);
   }
 }
 
@@ -162,6 +171,35 @@ class RemoteFiles {
     sftp.close();
   }
 
+  /// What still runs after an operation ended: removing a partial file.
+  Future<void> _tidying = Future.value();
+
+  void _tidy(Future<void> step) {
+    step.ignore();
+    _tidying = Future.wait([_tidying, step]).then((_) {}, onError: (Object _) {});
+  }
+
+  /// Removes the partial file [path] an upload left behind, if it is there.
+  Future<void> removePartial(String path) => _quietly(() => sftp.remove(path));
+
+  /// Removes, in the background, partial files in [dir] from days before:
+  /// uploads that ended with the app or the connection.
+  void sweepPartials(String dir) => _tidy(() async {
+        final yesterday = DateTime.now().subtract(const Duration(days: 1));
+        for (final e in await list(dir, showHidden: true)) {
+          final modified = e.modified;
+          if (e.isDirectory || !e.name.endsWith(partSuffix) || modified == null || modified.isAfter(yesterday)) continue;
+          await removePartial(e.path);
+        }
+      }());
+
+  /// Closes once nothing is left to clean up on the server, or it takes too
+  /// long.
+  Future<void> closeWhenTidy() async {
+    await _tidying.timeout(const Duration(seconds: 20), onTimeout: () {});
+    close();
+  }
+
   /// The absolute path of the login folder.
   Future<String> home() async => normalizePath(await sftp.absolute('.'));
 
@@ -210,7 +248,9 @@ class RemoteFiles {
 
   Future<bool> isDirectory(String path) async => (await sftp.stat(path)).isDirectory;
 
-  Future<void> mkdir(String path) => sftp.mkdir(path);
+  /// Makes a folder; a [private] one is for its owner only.
+  Future<void> mkdir(String path, {bool private = false}) =>
+      sftp.mkdir(path, private ? SftpFileAttrs(mode: const SftpFileMode.value(0x1c0)) : null); // 0700
 
   Future<void> rename(String from, String to) => sftp.rename(from, to);
 
@@ -323,7 +363,7 @@ class RemoteFiles {
       throw RemoteFileExists(path);
     }
 
-    final temp = partialPath(target);
+    final temp = transfer.partial = partialPath(target);
     final opening = sftp.open(
       temp,
       mode: SftpFileOpenMode.write | SftpFileOpenMode.create | SftpFileOpenMode.exclusive,
@@ -340,7 +380,7 @@ class RemoteFiles {
       rethrow;
     } catch (_) {
       // If the server answers after all, close and remove what it opened.
-      unawaited(opening.then((f) async {
+      _tidy(opening.then((f) async {
         await _quietly(f.close);
         await _quietly(() => sftp.remove(temp));
       }, onError: (Object _) {}));
@@ -381,7 +421,7 @@ class RemoteFiles {
     }();
     // Remove the temporary file only once the steps above have failed, never
     // while they may still be running on the server.
-    unawaited(finishing.then((_) {}, onError: (Object _) async {
+    _tidy(finishing.then((_) {}, onError: (Object _) async {
       if (!keepTemp) await _quietly(() => sftp.remove(temp));
     }));
     // If the server stops answering, stop waiting but let the steps run on:
@@ -431,7 +471,7 @@ class RemoteFiles {
       unawaited(input.cancel());
       unawaited(source.close());
       // Return at once; on a stalled connection this can take a while.
-      unawaited(() async {
+      _tidy(() async {
         await _quietly(writer.abort);
         await _quietly(file.close);
         if (cleanupOnCancel != null) await _quietly(cleanupOnCancel);

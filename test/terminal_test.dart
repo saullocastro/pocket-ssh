@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:dartssh2/dartssh2.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -11,11 +12,13 @@ import 'package:pocket_ssh/models/host.dart';
 import 'package:pocket_ssh/screens/home_screen.dart';
 import 'package:pocket_ssh/screens/sftp_screen.dart';
 import 'package:pocket_ssh/screens/terminal_screen.dart';
+import 'package:pocket_ssh/services/attachments.dart';
 import 'package:pocket_ssh/services/sessions.dart';
 import 'package:pocket_ssh/services/soft_keyboard.dart';
 import 'package:pocket_ssh/services/store.dart';
 import 'package:pocket_ssh/theme.dart';
 import 'package:pocket_ssh/widgets/touch_terminal.dart';
+import 'package:share_plus/share_plus.dart' show XFile;
 import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:wakelock_plus_platform_interface/wakelock_plus_platform_interface.dart';
 import 'package:xterm/xterm.dart';
@@ -53,6 +56,66 @@ class FakeWakelock extends WakelockPlusPlatformInterface {
 
   @override
   Future<bool> get enabled async => on;
+}
+
+/// A file picker that hands back [files].
+class FakePicker extends FilePickerPlatform {
+  FakePicker(this.files);
+  final List<PlatformFile> files;
+  FileType? asked;
+  int cleared = 0;
+
+  @override
+  Future<List<PlatformFile>> pickFiles({
+    String? dialogTitle,
+    String? initialDirectory,
+    FileType type = FileType.any,
+    List<String>? allowedExtensions,
+    Function(FilePickerStatus)? onFileLoading,
+    int compressionQuality = 0,
+    AndroidOptions androidOptions = const AndroidOptions(),
+    DarwinOptions darwinOptions = const DarwinOptions(),
+    WindowsOptions windowsOptions = const WindowsOptions(),
+    LinuxOptions linuxOptions = const LinuxOptions(),
+    WebOptions webOptions = const WebOptions(),
+  }) async {
+    asked = type;
+    return files;
+  }
+
+  @override
+  Future<bool?> clearTemporaryFiles() async {
+    cleared++;
+    return true;
+  }
+}
+
+/// A picked file holding [bytes]; with [stuck], the first time it is read
+/// it ends short of the last byte, waiting.
+final class PickedFile extends PlatformFile {
+  PickedFile(this.name, this.bytes, {this.stuck = false});
+  @override
+  final String name;
+  final List<int> bytes;
+  bool stuck;
+  int reads = 0;
+  @override
+  Uri get uri => Uri.file('/nowhere/$name');
+  @override
+  XFile get xFile => throw UnimplementedError();
+  @override
+  int? lengthSync() => bytes.length;
+  @override
+  Future<int?> length() async => bytes.length;
+  @override
+  Future<Uint8List> readAsBytes() => throw UnimplementedError();
+  @override
+  Stream<Uint8List> readAsByteStream() {
+    reads++;
+    if (!stuck) return Stream.value(Uint8List.fromList(bytes));
+    stuck = false;
+    return (StreamController<Uint8List>()..add(Uint8List.fromList(bytes.sublist(0, bytes.length - 1)))).stream;
+  }
 }
 
 /// The terminal screen against a local SSH server; runs when
@@ -128,6 +191,8 @@ void main() {
           return storage[key];
         case 'write':
           storage[key!] = args['value'] as String;
+        case 'delete':
+          storage.remove(key);
         case 'readAll':
           return storage;
         case 'containsKey':
@@ -2498,4 +2563,670 @@ void main() {
     expect(isTerminalReport('\x1b[200~hi\x1b[201~'), isTrue);
     expect(isTerminalReport('c'), isFalse);
   });
+
+  // ---------------------------------------- the app closed by the system
+
+  /// The app started again after the system closed it: no goodbye, only
+  /// what was stored is left.
+  Future<Sessions> startAgain(WidgetTester tester) async {
+    await tester.pump(const Duration(seconds: 11)); // it ran for a while
+    final kept = Map.of(storage);
+    await tester.pumpWidget(const SizedBox());
+    await settle(tester, rounds: 3);
+    storage
+      ..clear()
+      ..addAll(kept);
+    return home(tester);
+  }
+
+  /// The app closed by the system while it is away; [home] starts it again.
+  Future<void> closedBySystem(WidgetTester tester) async {
+    await tester.pump(const Duration(seconds: 11));
+    final kept = Map.of(storage); // what this one does from here on never happened
+    await comeBack(tester);
+    await tester.pumpWidget(const SizedBox());
+    await settle(tester, rounds: 3);
+    storage
+      ..clear()
+      ..addAll(kept);
+  }
+
+  testWidgets('sessions open when the system closed the app open again, the same one on screen', (tester) async {
+    await Store.saveHosts([hostFor('shell'), hostFor('mouse'), hostFor('wide')]);
+    var sessions = await home(tester);
+    await openSession(tester, sessions, 'shell');
+    final b = await openSession(tester, sessions, 'mouse');
+    await openSession(tester, sessions, 'wide');
+    b.show();
+    await tester.pump();
+    sessions = await startAgain(tester);
+    expect([for (final s in sessions.all) s.host.id], ['h-shell', 'h-mouse', 'h-wide']);
+    expect(sessions.current?.host.id, 'h-mouse');
+    await until(tester, () => sessions.all.every((s) => s.status == SessionStatus.connected));
+    expect(sessions.all.map((s) => s.status), everyElement(SessionStatus.connected));
+
+    // On the list, it is the list again; a session closed stays closed.
+    sessions.close(sessions.forHost('h-wide')!);
+    sessions.showList();
+    await tester.pump();
+    sessions = await startAgain(tester);
+    expect([for (final s in sessions.all) s.host.id], ['h-shell', 'h-mouse']);
+    expect(sessions.current, isNull);
+    await until(tester, () => sessions.all.every((s) => s.status == SessionStatus.connected));
+
+    sessions.closeAll();
+    await tester.pump();
+    sessions = await startAgain(tester);
+    expect(sessions.isEmpty, isTrue);
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('a host deleted meanwhile, or a list that cannot be read, does not stop the others', (tester) async {
+    await Store.saveHosts([hostFor('shell')]);
+    storage['pref_open_sessions'] = '{"ids":["gone","h-shell"],"current":"gone"}';
+    var sessions = await home(tester);
+    expect([for (final s in sessions.all) s.host.id], ['h-shell']);
+    expect(sessions.current, isNull);
+    await until(tester, () => sessions.all.every((s) => s.status == SessionStatus.connected));
+    await closeHome(tester, sessions);
+    storage['pref_open_sessions'] = '{"ids":["gone"],"current":"gone"}';
+    sessions = await home(tester);
+    expect(sessions.isEmpty, isTrue);
+    expect(storage.containsKey('pref_open_sessions'), isFalse, reason: 'not looked for again');
+    await closeHome(tester, sessions);
+    storage['pref_open_sessions'] = '[broken';
+    sessions = await home(tester);
+    expect(sessions.isEmpty, isTrue);
+    expect(tester.takeException(), isNull);
+    expect(find.text('Pocket SSH'), findsOneWidget);
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('a message being written is still there after the system closed the app', (tester) async {
+    await Store.saveHosts([hostFor('shell')]);
+    var sessions = await home(tester);
+    await openSession(tester, sessions, 'shell');
+    var field = await composeOpen(tester);
+    await tester.enterText(field, 'a long message, half writ');
+    await tester.pump(const Duration(seconds: 1)); // while typing, once a second
+    await tester.pump();
+    expect((await Store.draft('h-shell')).text, 'a long message, half writ');
+    await tester.enterText(field, 'a long message, half written');
+    await goAway(tester);
+    await tester.pump();
+    expect((await Store.draft('h-shell')).text, 'a long message, half written', reason: 'at once on leaving the app');
+    await comeBack(tester);
+
+    sessions = await startAgain(tester);
+    await until(tester, () => sessions.current?.status == SessionStatus.connected);
+    field = find.widgetWithText(TextField, 'Write a message…');
+    expect(tester.widget<TextField>(field).controller!.text, 'a long message, half written');
+    expect(find.textContaining('did not arrive'), findsNothing);
+
+    // Sent and confirmed, nothing is kept.
+    await tester.tap(find.byIcon(Icons.send));
+    await tester.pump(const Duration(milliseconds: 200));
+    await settle(tester, rounds: 5);
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pump();
+    expect(sent('shell'), contains('a long message, half written'));
+    expect(storage.containsKey('pref_draft_h-shell'), isFalse);
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('a message sent but not confirmed is kept too', (tester) async {
+    final p = await proxy(tester);
+    final host = Host(id: 'h-px', hostname: '127.0.0.1', port: p.port, username: 'shell', password: 'pw');
+    await Store.saveHosts([host]);
+    var sessions = await home(tester);
+    final s = sessions.open(host);
+    await until(tester, () => s.status == SessionStatus.connected);
+    final field = await composeOpen(tester);
+    await tester.runAsync(() => p.mode('freeze'));
+    await settle(tester);
+    await send(tester, field, 'into the void');
+    await tester.enterText(field, 'the next one');
+    await tester.pump(const Duration(seconds: 2));
+    await tester.runAsync(() => p.mode('ok'));
+    sessions = await startAgain(tester);
+    expect(find.text('into the void\n\nthe next one'), findsOneWidget);
+    expect(find.textContaining('in case it did not arrive'), findsOneWidget, reason: 'it may have');
+    await until(tester, () => sessions.current?.status == SessionStatus.connected);
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('a message confirmed after leaving the app is forgotten at once', (tester) async {
+    final p = await proxy(tester);
+    final host = Host(id: 'h-px', hostname: '127.0.0.1', port: p.port, username: 'shell', password: 'pw');
+    await Store.saveHosts([host]);
+    final sessions = await home(tester);
+    final s = sessions.open(host);
+    await until(tester, () => s.status == SessionStatus.connected);
+    final field = await composeOpen(tester);
+    await tester.runAsync(() => p.mode('downhold'));
+    await settle(tester);
+    await send(tester, field, 'deploy it now');
+    await goAway(tester);
+    await tester.pump();
+    expect((await Store.draft('h-px')).unsent, 'deploy it now');
+    await tester.runAsync(() => p.mode('ok'));
+    // Real time only: the phone may stop the app's timers any moment.
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 300)));
+    await tester.pump();
+    await tester.pump();
+    expect(storage.containsKey('pref_draft_h-px'), isFalse);
+    await comeBack(tester);
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('a message put back while the app was away keeps its note until it was seen', (tester) async {
+    final p = await proxy(tester);
+    final host = Host(id: 'h-px', hostname: '127.0.0.1', port: p.port, username: 'shell', password: 'pw');
+    await Store.saveHosts([host, hostFor('wide')]);
+    var sessions = await home(tester);
+    final s = sessions.open(host);
+    await until(tester, () => s.status == SessionStatus.connected);
+    var field = await composeOpen(tester);
+    await tester.runAsync(() => p.mode('downhold'));
+    await settle(tester);
+    await send(tester, field, 'deploy it now');
+    // Away, the connection drops, and then the system closes the app.
+    await goAway(tester);
+    await tester.runAsync(() => p.mode('stall'));
+    p.drop();
+    await settle(tester);
+    expect(s.status, isNot(SessionStatus.connected));
+    expect(tester.widget<TextField>(field).controller!.text, 'deploy it now');
+    await closedBySystem(tester);
+    // Another session is on screen: nothing is said yet, nor is it forgotten.
+    storage['pref_open_sessions'] = '{"ids":["h-px","h-wide"],"current":"h-wide"}';
+    await tester.runAsync(() => p.mode('ok'));
+    for (var i = 0; i < 2; i++) {
+      sessions = await home(tester);
+      expect(sessions.length, 2);
+      await until(tester, () => sessions.all.every((s) => s.status == SessionStatus.connected));
+      expect(find.textContaining('in case it did not arrive'), findsNothing);
+      await tester.pump(const Duration(seconds: 3));
+      if (i == 0) {
+        await goAway(tester);
+        await closedBySystem(tester);
+      }
+    }
+    sessions.forHost('h-px')!.show();
+    await tester.pump();
+    await tester.pump();
+    expect(find.textContaining('in case it did not arrive'), findsOneWidget);
+    field = find.widgetWithText(TextField, 'Write a message…').hitTestable();
+    expect(tester.widget<TextField>(field).controller!.text, 'deploy it now');
+    // Said once.
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pump();
+    expect((await Store.draft('h-px')), (text: 'deploy it now', unsent: '', unsure: false));
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('a message put back in a session in the background, or with the app away, says so later', (tester) async {
+    final p = await proxy(tester);
+    final sessions = await home(tester);
+    final s = await throughProxy(tester, sessions, p.port);
+    final field = await composeOpen(tester);
+    await tester.runAsync(() => p.mode('stall'));
+    await send(tester, field, 'first');
+    final other = await openSession(tester, sessions, 'shell');
+    p.drop();
+    await overTime(tester, () => s.status != SessionStatus.connected, seconds: 5);
+    expect(find.textContaining('in case it did not arrive'), findsNothing);
+    await tester.runAsync(() => p.mode('ok'));
+    s.show();
+    await tester.pump();
+    await tester.pump();
+    expect(find.textContaining('in case it did not arrive'), findsOneWidget);
+    await overTime(tester, () => false, seconds: 8);
+    await until(tester, () => s.status == SessionStatus.connected);
+    expect(find.textContaining('in case it did not arrive'), findsNothing);
+
+    await tester.runAsync(() => p.mode('stall'));
+    await send(tester, field.hitTestable(), 'second');
+    await goAway(tester);
+    p.drop();
+    await settle(tester);
+    await tester.pump(const Duration(seconds: 10));
+    await tester.runAsync(() => p.mode('ok'));
+    await comeBack(tester);
+    await tester.pump();
+    expect(find.textContaining('in case it did not arrive'), findsOneWidget);
+    await until(tester, () => s.status == SessionStatus.connected);
+    other.close();
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('a session disconnected by hand stays so; one the network dropped comes back', (tester) async {
+    await Store.saveHosts([hostFor('shell'), hostFor('wide')]);
+    var sessions = await home(tester);
+    final a = await openSession(tester, sessions, 'shell');
+    await openSession(tester, sessions, 'wide');
+    stateOf(a).disconnect();
+    await tester.pump();
+    sessions = await startAgain(tester);
+    expect([for (final s in sessions.all) s.host.id], ['h-wide']);
+    await until(tester, () => sessions.all.every((s) => s.status == SessionStatus.connected));
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('an app that ended right after opening its sessions again starts with the list', (tester) async {
+    await Store.saveHosts([hostFor('shell')]);
+    storage['pref_open_sessions'] = '{"ids":["h-shell"],"current":"h-shell"}';
+    var sessions = await home(tester);
+    expect(sessions.length, 1);
+    await until(tester, () => sessions.all.every((s) => s.status == SessionStatus.connected));
+    final crashed = Map.of(storage); // as it is on the phone at that moment
+    await closeHome(tester, sessions);
+    storage
+      ..clear()
+      ..addAll(crashed);
+    sessions = await home(tester);
+    expect(sessions.isEmpty, isTrue);
+    expect(find.textContaining('were not opened again'), findsOneWidget);
+    // Just the once.
+    await openSession(tester, sessions, 'shell');
+    await goAway(tester); // closed in the background: it did run
+    await tester.pump();
+    final later = Map.of(storage);
+    await comeBack(tester);
+    await closeHome(tester, sessions);
+    storage
+      ..clear()
+      ..addAll(later);
+    sessions = await home(tester);
+    expect(sessions.length, 1);
+    await until(tester, () => sessions.all.every((s) => s.status == SessionStatus.connected));
+    await goAway(tester);
+    await tester.pump();
+    expect(storage.containsKey('pref_reopening'), isFalse, reason: 'left in good order');
+    await comeBack(tester);
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('Keep screen on, turned on in a session opened again, stays on', (tester) async {
+    await Store.saveHosts([hostFor('shell'), hostFor('wide')]);
+    storage['pref_open_sessions'] = '{"ids":["h-shell"],"current":"h-shell"}';
+    final sessions = await home(tester);
+    await until(tester, () => sessions.all.every((s) => s.status == SessionStatus.connected));
+    await tester.tap(find.byTooltip('More').hitTestable());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Keep screen on'), warnIfMissed: false); // its row takes it
+    await tester.pumpAndSettle();
+    sessions.close(sessions.all.single);
+    await tester.pumpAndSettle();
+    // The list opens it that way.
+    await tester.tap(find.text('shell@127.0.0.1').first);
+    await tester.pump();
+    expect(sessions.current?.host.keepScreenOn, isTrue);
+    await until(tester, () => sessions.all.every((s) => s.status == SessionStatus.connected));
+    sessions.close(sessions.all.single);
+    await tester.pumpAndSettle();
+    // Another host is duplicated: the whole list is written again.
+    await tester.tap(find.byTooltip('More').hitTestable().last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Duplicate'));
+    await tester.pumpAndSettle();
+    final saved = await Store.loadHosts();
+    expect(saved.length, 3);
+    expect(saved.first.keepScreenOn, isTrue);
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets("a quick connection's message is not kept, nor a deleted host's", (tester) async {
+    final sessions = await home(tester);
+    await openSession(tester, sessions, 'shell'); // not among the saved hosts
+    final field = await composeOpen(tester);
+    await tester.enterText(field, 'nowhere to come back to');
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pump();
+    expect(storage.keys.where((k) => k.contains('draft')), isEmpty);
+    await closeHome(tester, sessions);
+
+    await Store.saveHosts([hostFor('wide')]);
+    await Store.setDraft('h-wide', (text: 'secret plans', unsent: '', unsure: false));
+    expect(storage.keys, contains('pref_draft_h-wide'));
+    storage['pref_font_h-wide'] = '12';
+    final again = await home(tester);
+    await tester.tap(find.byTooltip('More').hitTestable());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Delete'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Delete'));
+    await tester.pumpAndSettle();
+    expect(storage.keys.where((k) => k.endsWith('h-wide')), isEmpty);
+    await closeHome(tester, again);
+  }, skip: python == null);
+
+  // ------------------------------------------------------------ attachments
+
+  Future<FakePicker> pick(WidgetTester tester, List<PlatformFile> files, {String what = 'Photo or screenshot'}) async {
+    final picker = FakePicker(files);
+    FilePickerPlatform.instance = picker;
+    await tester.tap(find.byTooltip('Attach a picture or file').hitTestable());
+    // (A progress ring never settles.)
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.tap(find.text(what));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    return picker;
+  }
+
+  Directory uploads() => Directory('${dir.path}/pocket-ssh-files');
+
+  void noUploads() {
+    if (uploads().existsSync()) uploads().deleteSync(recursive: true);
+  }
+
+  String message(WidgetTester tester) =>
+      tester.widget<TextField>(find.widgetWithText(TextField, 'Write a message…')).controller!.text;
+
+  testWidgets('a picture attached to a message is on the server, its path in the message', (tester) async {
+    noUploads();
+    final sessions = await home(tester);
+    await openSession(tester, sessions, 'shell');
+    final field = await composeOpen(tester);
+    await tester.enterText(field, 'Look at this:');
+    final picker = await pick(tester, [PickedFile('My shot (1).png', [1, 2, 3]), PickedFile('My shot (1).png', [4, 5])]);
+    expect(picker.asked, FileType.image);
+    await until(tester, () => message(tester).contains('-2.png'));
+    expect(message(tester), 'Look at this: /pocket-ssh-files/My_shot_1_.png /pocket-ssh-files/My_shot_1_-2.png ');
+    expect(File('${uploads().path}/My_shot_1_.png').readAsBytesSync(), [1, 2, 3]);
+    expect(File('${uploads().path}/My_shot_1_-2.png').readAsBytesSync(), [4, 5]);
+    expect(uploads().statSync().mode & 0x1ff, 0x1c0, reason: 'for the owner only (0700)');
+    await tester.pump();
+    expect(find.textContaining('Sending'), findsNothing);
+    expect(picker.cleared, 1, reason: "the picker's copies are gone, once all were sent");
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('a connection that drops during the upload: it goes on after the reconnection', (tester) async {
+    noUploads();
+    final p = await proxy(tester);
+    final sessions = await home(tester);
+    final s = await throughProxy(tester, sessions, p.port);
+    final field = await composeOpen(tester);
+    final file = PickedFile('data.csv', [7, 8, 9], stuck: true);
+    final picker = await pick(tester, [file], what: 'File');
+    expect(picker.asked, FileType.any);
+    await settle(tester);
+    expect(find.textContaining('Sending data.csv'), findsOneWidget);
+    // Not without its file.
+    await tester.enterText(field, 'Plot this');
+    await tester.tap(find.byIcon(Icons.send));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(message(tester), 'Plot this');
+    expect(find.textContaining('still on its way'), findsOneWidget);
+
+    await tester.runAsync(() => p.mode('reset'));
+    p.drop();
+    await overTime(tester, () => find.textContaining('data.csv waits for the connection').evaluate().isNotEmpty, seconds: 5);
+    expect(find.textContaining('data.csv waits for the connection'), findsOneWidget);
+    await tester.runAsync(() => p.mode('ok'));
+    await overTime(tester, () => message(tester).contains('data.csv'), seconds: 60);
+    expect(message(tester), 'Plot this /pocket-ssh-files/data.csv ');
+    expect(File('${uploads().path}/data.csv').readAsBytesSync(), [7, 8, 9]);
+    expect(file.reads, 2);
+    await settle(tester);
+    expect([for (final f in uploads().listSync()) f.path.split('/').last], ['data.csv'], reason: 'no half a file left');
+    expect(s.status, SessionStatus.connected);
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('a connection that keeps dropping during an upload ends it', (tester) async {
+    noUploads();
+    final p = await proxy(tester);
+    final sessions = await home(tester);
+    final s = await throughProxy(tester, sessions, p.port);
+    await composeOpen(tester);
+    final file = PickedFile('big.bin', [7, 8, 9]);
+    await tester.pump();
+    for (var i = 0; i < Attachments.maxDrops; i++) {
+      file.stuck = true;
+      if (i == 0) await pick(tester, [file], what: 'File');
+      await until(tester, () => file.reads == i + 1);
+      expect(file.reads, i + 1, reason: 'sent again by itself');
+      await settle(tester);
+      file.stuck = true;
+      p.drop();
+      await overTime(tester, () => s.status != SessionStatus.connected, seconds: 5);
+      await overTime(tester, () => s.status != SessionStatus.reconnecting, seconds: 5);
+      await until(tester, () => s.status == SessionStatus.connected);
+    }
+    await settle(tester);
+    expect(find.textContaining('the connection keeps dropping'), findsOneWidget);
+    expect(file.reads, Attachments.maxDrops);
+    // Closing the session leaves nothing of what was sent on the server.
+    await tester.tap(find.byTooltip('Try again'));
+    await until(tester, () => file.reads == Attachments.maxDrops + 1);
+    await settle(tester);
+    expect(uploads().listSync().length, 1, reason: 'the partial file; those from before are gone');
+    sessions.closeAll();
+    await until(tester, () => uploads().listSync().isEmpty);
+    expect(uploads().listSync(), isEmpty);
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('partial files of days before are removed, nothing else is', (tester) async {
+    noUploads();
+    uploads().createSync();
+    final old = DateTime.now().subtract(const Duration(days: 2));
+    for (final (name, time) in [
+      ('.a.csv.abc123.pocket-ssh-part', old),
+      ('.b.csv.abc123.pocket-ssh-part', DateTime.now()), // from another phone, now
+      ('c.csv', old),
+    ]) {
+      File('${uploads().path}/$name')
+        ..writeAsStringSync('x')
+        ..setLastModifiedSync(time);
+    }
+    final sessions = await home(tester);
+    await openSession(tester, sessions, 'shell');
+    await composeOpen(tester);
+    await pick(tester, [PickedFile('d.csv', [1])], what: 'File');
+    await until(tester, () => message(tester).contains('d.csv'));
+    await settle(tester);
+    expect({for (final f in uploads().listSync()) f.path.split('/').last},
+        {'.b.csv.abc123.pocket-ssh-part', 'c.csv', 'd.csv'});
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('back in the app with an upload on a dead connection, it is noticed soon', (tester) async {
+    noUploads();
+    final p = await proxy(tester);
+    final sessions = await home(tester);
+    final s = await throughProxy(tester, sessions, p.port);
+    await composeOpen(tester);
+    await pick(tester, [PickedFile('data.csv', [7, 8, 9], stuck: true)], what: 'File');
+    await settle(tester);
+    // Alive: it goes on.
+    await goAway(tester);
+    await comeBack(tester);
+    await overTime(tester, () => s.status != SessionStatus.connected, seconds: 20);
+    expect(s.status, SessionStatus.connected);
+    await goAway(tester);
+    await tester.runAsync(() => p.mode('freeze'));
+    await comeBack(tester);
+    await overTime(tester, () => s.status != SessionStatus.connected, seconds: 18);
+    expect(s.status, isNot(SessionStatus.connected));
+    await tester.runAsync(() => p.mode('ok'));
+    await overTime(tester, () => message(tester).contains('data.csv'), seconds: 60);
+    expect(message(tester), '/pocket-ssh-files/data.csv ');
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('a file for a connection that is dead already: it is noticed, and the file goes on the next', (tester) async {
+    noUploads();
+    final p = await proxy(tester);
+    final sessions = await home(tester);
+    final s = await throughProxy(tester, sessions, p.port);
+    await composeOpen(tester);
+    await tester.runAsync(() => p.mode('freeze'));
+    await settle(tester);
+    await pick(tester, [PickedFile('data.csv', [7, 8, 9])], what: 'File');
+    await overTime(tester, () => find.textContaining('the server does not answer').evaluate().isNotEmpty, seconds: 25);
+    expect(find.textContaining('the server does not answer'), findsOneWidget);
+    await overTime(tester, () => s.status != SessionStatus.connected, seconds: 7);
+    expect(s.status, isNot(SessionStatus.connected), reason: 'checked at once');
+    await tester.runAsync(() => p.mode('ok'));
+    await overTime(tester, () => message(tester).contains('data.csv'), seconds: 60);
+    expect(message(tester), '/pocket-ssh-files/data.csv ');
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('Send reconnects also while a file waits', (tester) async {
+    noUploads();
+    final sessions = await home(tester);
+    final s = await openSession(tester, sessions, 'shell');
+    final field = await composeOpen(tester);
+    stateOf(s).disconnect();
+    await tester.pump();
+    await pick(tester, [PickedFile('a.txt', [1])], what: 'File');
+    expect(find.textContaining('a.txt waits for the connection'), findsOneWidget);
+    await tester.enterText(field, 'See');
+    await tester.tap(find.byIcon(Icons.send));
+    await until(tester, () => message(tester).contains('a.txt'));
+    expect(message(tester), 'See /pocket-ssh-files/a.txt ');
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('the copies of picked files stay while others are needed', (tester) async {
+    noUploads();
+    final left = FakePicker(const []);
+    FilePickerPlatform.instance = left;
+    final sessions = await home(tester);
+    await openSession(tester, sessions, 'shell');
+    await composeOpen(tester);
+    expect(left.cleared, 1, reason: 'those left by an app that was closed');
+    PickedCopies.hold(); // someone is picking, or uploading in Files
+    final picker = await pick(tester, [PickedFile('a.txt', [1])], what: 'File');
+    await until(tester, () => message(tester).contains('a.txt'));
+    expect(picker.cleared, 0);
+    PickedCopies.release();
+    expect(picker.cleared, 1);
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('a connection that dies without a word during the upload is noticed', (tester) async {
+    noUploads();
+    final p = await proxy(tester);
+    final sessions = await home(tester);
+    final s = await throughProxy(tester, sessions, p.port);
+    await composeOpen(tester);
+    await pick(tester, [PickedFile('data.csv', [7, 8, 9], stuck: true)], what: 'File');
+    await settle(tester);
+    // Alive but slow to finish: the server answers, so it goes on.
+    await overTime(tester, () => s.status != SessionStatus.connected, seconds: 90);
+    expect(s.status, SessionStatus.connected, reason: 'the server still answers');
+    await tester.runAsync(() => p.mode('freeze'));
+    await overTime(tester, () => s.status != SessionStatus.connected, seconds: 40);
+    expect(s.status, SessionStatus.connected, reason: 'patient during a transfer');
+    await overTime(tester, () => s.status != SessionStatus.connected, seconds: 45);
+    expect(s.status, isNot(SessionStatus.connected));
+    await tester.runAsync(() => p.mode('ok'));
+    await overTime(tester, () => message(tester).contains('data.csv'), seconds: 60);
+    expect(message(tester), '/pocket-ssh-files/data.csv ');
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('an upload can be given up, and one the server refuses tried again', (tester) async {
+    noUploads();
+    final sessions = await home(tester);
+    await openSession(tester, sessions, 'shell');
+    final field = await composeOpen(tester);
+    await pick(tester, [PickedFile('a.txt', [1, 2], stuck: true), PickedFile('b.txt', [3])], what: 'File');
+    await settle(tester);
+    expect(find.textContaining('Sending a.txt (1 more to go)'), findsOneWidget);
+    await tester.tap(find.byTooltip("Don't send the file"));
+    await settle(tester);
+    expect(find.textContaining('a.txt'), findsNothing);
+    expect(message(tester), isEmpty);
+    expect(uploads().listSync(), isEmpty, reason: 'no half a file left, nor the second');
+
+    // A file is in the way of the folder.
+    uploads().deleteSync();
+    final block = File(uploads().path)..writeAsStringSync('x');
+    await tester.enterText(field, 'See');
+    await pick(tester, [PickedFile('c.txt', [1])], what: 'File');
+    await until(tester, () => find.textContaining('Could not send c.txt').evaluate().isNotEmpty);
+    expect(find.textContaining('Could not send c.txt'), findsOneWidget);
+    block.deleteSync();
+    await tester.tap(find.byTooltip('Try again'));
+    await until(tester, () => message(tester).contains('c.txt'));
+    expect(message(tester), 'See /pocket-ssh-files/c.txt ');
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('the path of a file goes ahead of the word being typed', (tester) async {
+    noUploads();
+    final sessions = await home(tester);
+    await openSession(tester, sessions, 'shell');
+    final field = await composeOpen(tester);
+    await pick(tester, [PickedFile('a.txt', [1])], what: 'File');
+    tester.widget<TextField>(field).controller!.value = const TextEditingValue(
+      text: 'Compare with resul',
+      selection: TextSelection.collapsed(offset: 18),
+      composing: TextRange(start: 13, end: 18),
+    );
+    await until(tester, () => message(tester).contains('a.txt'));
+    final v = tester.widget<TextField>(field).controller!.value;
+    expect(v.text, 'Compare with /pocket-ssh-files/a.txt resul');
+    expect(v.selection, TextSelection.collapsed(offset: v.text.length));
+    expect(v.composing.textInside(v.text), 'resul');
+    // Selected text stays as it was selected, with the path behind it.
+    tester.widget<TextField>(field).controller!.value = const TextEditingValue(
+      text: 'Compare',
+      selection: TextSelection(baseOffset: 0, extentOffset: 7),
+    );
+    await pick(tester, [PickedFile('b.txt', [1])], what: 'File');
+    await until(tester, () => message(tester).contains('b.txt'));
+    final w = tester.widget<TextField>(field).controller!.value;
+    expect(w.text, 'Compare /pocket-ssh-files/b.txt ');
+    expect(w.selection.textInside(w.text), 'Compare');
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  // ------------------------------------------------------------------ links
+
+  testWidgets('links in the terminal open in the browser, or are copied', (tester) async {
+    final sessions = await home(tester);
+    final s = await openSession(tester, sessions, 'shell');
+    final launched = <String>[];
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(const MethodChannel('plugins.flutter.io/url_launcher'), (call) async {
+      launched.add((call.arguments as Map)['url'] as String);
+      return true;
+    });
+    String? clipboard;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') clipboard = (call.arguments as Map)['text'] as String;
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+    Future<void> menu() async {
+      await tester.tap(find.byTooltip('More').hitTestable());
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Links…'));
+      await tester.pumpAndSettle();
+    }
+
+    await menu();
+    expect(find.text('No web links in the terminal'), findsOneWidget);
+    terminalOf(s).write('\r\nReport: https://example.org/report.html\r\n'
+        '\x1b]8;;https://example.org/pull/7\x1b\\PR 7\x1b]8;;\x1b\\\r\n');
+    await menu();
+    await tester.tap(find.text('https://example.org/pull/7'));
+    await tester.pumpAndSettle();
+    expect(launched, ['https://example.org/pull/7']);
+    await menu();
+    await tester.tap(find.byTooltip('Copy link').first);
+    await tester.pumpAndSettle();
+    expect(clipboard, 'https://example.org/report.html');
+    expect(launched.length, 1);
+    await closeHome(tester, sessions);
+  }, skip: python == null);
 }

@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
+import '../services/attachments.dart';
 import '../services/remote_files.dart';
 import '../services/store.dart';
 import '../widgets/empty_state.dart';
@@ -456,14 +457,22 @@ class _SftpScreenState extends State<SftpScreen> {
 
   Future<void> _upload() async {
     if (_transfer != null || _checkConnection()) return;
-    final List<PlatformFile> picked;
+    PickedCopies.hold();
     try {
-      picked = await FilePicker.pickFiles();
-    } catch (e) {
-      _snack('Could not open the file picker: $e');
-      return;
+      final List<PlatformFile> picked;
+      try {
+        picked = await FilePicker.pickFiles();
+      } catch (e) {
+        _snack('Could not open the file picker: $e');
+        return;
+      }
+      if (picked.isNotEmpty) await _uploadAll(picked);
+    } finally {
+      PickedCopies.release();
     }
-    if (picked.isEmpty) return;
+  }
+
+  Future<void> _uploadAll(List<PlatformFile> picked) async {
     final dir = _path;
     final uploaded = <String>[];
     try {
@@ -486,8 +495,6 @@ class _SftpScreenState extends State<SftpScreen> {
       } else {
         _failed(e, 'Upload failed');
       }
-    } finally {
-      FilePicker.clearTemporaryFiles().catchError((Object _) {});
     }
     if (!mounted || _error != null) return;
     if (dir == _path) await _refresh();

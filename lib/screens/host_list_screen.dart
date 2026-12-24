@@ -24,6 +24,13 @@ class _HostListScreenState extends State<HostListScreen> {
   void initState() {
     super.initState();
     _load();
+    Store.hostChanged.addListener(_load);
+  }
+
+  @override
+  void dispose() {
+    Store.hostChanged.removeListener(_load);
+    super.dispose();
   }
 
   Future<void> _load() async {
@@ -37,7 +44,21 @@ class _HostListScreenState extends State<HostListScreen> {
     }
   }
 
-  Future<void> _save() => Store.saveHosts(_hosts);
+  /// Changes the saved hosts with [change], read afresh: a session open
+  /// with one may have changed it (Keep screen on).
+  /// Whether that worked.
+  Future<bool> _change(void Function(List<Host> hosts) change) async {
+    try {
+      final hosts = await Store.loadHosts();
+      change(hosts);
+      await Store.saveHosts(hosts);
+      if (mounted) setState(() => _hosts = hosts);
+      return true;
+    } catch (e) {
+      _snack('Could not save the hosts: $e');
+      return false;
+    }
+  }
 
   void _snack(String text) {
     if (!mounted) return;
@@ -45,20 +66,26 @@ class _HostListScreenState extends State<HostListScreen> {
   }
 
   Future<void> _addOrEdit([Host? existing]) async {
+    if (existing != null) {
+      try {
+        final id = existing.id;
+        existing = (await Store.loadHosts()).where((h) => h.id == id).firstOrNull ?? existing;
+      } catch (_) {} // as it is here, then
+      if (!mounted) return;
+    }
     final result = await Navigator.of(context).push<Host>(
       MaterialPageRoute(builder: (_) => HostEditScreen(host: existing)),
     );
     if (result == null) return;
     if (mounted) SessionsScope.maybeOf(context)?.forHost(result.id)?.updateHost(result);
-    setState(() {
-      final i = _hosts.indexWhere((h) => h.id == result.id);
+    await _change((hosts) {
+      final i = hosts.indexWhere((h) => h.id == result.id);
       if (i >= 0) {
-        _hosts[i] = result;
+        hosts[i] = result;
       } else {
-        _hosts.add(result);
+        hosts.add(result);
       }
     });
-    await _save();
   }
 
   Future<void> _delete(Host host) async {
@@ -74,15 +101,13 @@ class _HostListScreenState extends State<HostListScreen> {
       ),
     );
     if (ok != true) return;
-    setState(() => _hosts.removeWhere((h) => h.id == host.id));
-    await _save();
+    if (await _change((hosts) => hosts.removeWhere((h) => h.id == host.id))) await Store.forget(host.id);
   }
 
   Future<void> _duplicate(Host host) async {
     final copy = host.copy(id: DateTime.now().microsecondsSinceEpoch.toString())
       ..label = '${host.title} (copy)';
-    setState(() => _hosts.add(copy));
-    await _save();
+    await _change((hosts) => hosts.add(copy));
   }
 
   /// Opens a session to [host], or goes back to the one already open (a

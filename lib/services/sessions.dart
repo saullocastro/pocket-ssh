@@ -36,6 +36,7 @@ class OpenSession {
   String _title = '';
   SessionStatus _status = SessionStatus.connecting;
   bool _attention = false;
+  bool _disconnected = false;
 
   /// The window title the program set, or the host's name.
   String get title => _title.isEmpty ? host.title : _title;
@@ -45,11 +46,18 @@ class OpenSession {
   /// session (Claude Code does when it waits for an answer).
   bool get attention => _attention;
 
+  /// The user chose Disconnect, and hasn't connected again.
+  bool get disconnected => _disconnected;
+
   bool get isShown => identical(owner.current, this);
 
   /// Called by the terminal screen when any of these change.
-  void report({String? title, SessionStatus? status, bool? attention}) {
+  void report({String? title, SessionStatus? status, bool? attention, bool? disconnected}) {
     var changed = false;
+    if (disconnected != null && disconnected != _disconnected) {
+      _disconnected = disconnected;
+      changed = true;
+    }
     if (title != null && title != _title) {
       _title = title;
       changed = true;
