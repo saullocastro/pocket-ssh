@@ -144,4 +144,31 @@ void main() {
       }
     }
   });
+
+  test('rows that a program scrolls within the screen keep their places', () {
+    for (final start in ['\x1b[?1049h', '', '\x1b[?1049h\x1b[3;7r', '\x1b[3;7r']) {
+      for (final (scroll, by) in [
+        ('\x1b[10;1H\n', 0), ('\x1b[7;1H\n', 0), ('\x1b[2S', 2), ('\x1b[2T', -2), ('\x1b[1;1H\x1bM', 0), ('\x1b[3;1H\x1bM', 0), //
+        ('\x1b[4;1H\x1b[2M', 0), ('\x1b[4;1H\x1b[2L', 0), ('\x1b[4;1H\x1b[20M', 0), ('\x1b[20S', 0),
+      ]) {
+        final t = Terminal(maxLines: 100)..resize(20, 10)..write(start);
+        for (var y = 1; y <= 10; y++) {
+          t.write('\x1b[$y;1Hrow $y');
+        }
+        final b = t.buffer;
+        final anchor = b.createAnchor(0, 4); // row 5
+        for (var n = 0; n < 3; n++) {
+          t.write(scroll);
+          for (var y = 0; y < b.lines.length; y++) {
+            expect(b.lines[y].attached, isTrue, reason: '$start$scroll: row $y'.replaceAll('\x1b', 'ESC'));
+            expect(b.lines[y].index, y);
+          }
+          // Row 5 is where its anchor says, or gone.
+          final at = [for (var y = 0; y < b.lines.length; y++) if (b.lines[y].getText().trim() == 'row 5') y];
+          expect(anchor.attached ? [anchor.offset.y] : <int>[], at, reason: '$start$scroll'.replaceAll('\x1b', 'ESC'));
+          if (n == 0 && by != 0) expect(at, [4 - by]);
+        }
+      }
+    }
+  });
 }

@@ -1,6 +1,6 @@
-# xterm.dart, with eight changes
+# xterm.dart, with nine changes
 
-This is [xterm.dart](https://github.com/TerminalStudio/xterm.dart) 4.0.0 at upstream commit `d35ba2cc72d0b89b0fd19af69d57df2c02f26a16` (MIT licence, see [LICENSE](LICENSE)): its `lib/` folder, unchanged except for the eight changes below, each marked with a `Pocket SSH:` comment. Pocket SSH uses it through a path dependency in `pubspec.yaml`.
+This is [xterm.dart](https://github.com/TerminalStudio/xterm.dart) 4.0.0 at upstream commit `d35ba2cc72d0b89b0fd19af69d57df2c02f26a16` (MIT licence, see [LICENSE](LICENSE)): its `lib/` folder, unchanged except for the nine changes below, each marked with a `Pocket SSH:` comment. Pocket SSH uses it through a path dependency in `pubspec.yaml`.
 
 ## The changes
 
@@ -19,5 +19,7 @@ This is [xterm.dart](https://github.com/TerminalStudio/xterm.dart) 4.0.0 at upst
 `lib/src/core/reflow.dart`: making the terminal one column wider could throw when wide letters (Chinese, Japanese, Korean) were broken over rows, as a full row was asked for the letter before its start.
 
 `lib/src/utils/circular_buffer.dart`: changing the width once the scrollback was full stored its rows from the wrong place, so they came out in another order, or with holes that made the next change fail. And after the scrollback was cleared (`clear` in a shell), the rows left had wrong places, so that selecting text marked and copied other rows.
+
+`lib/src/core/buffer/buffer.dart` and `circular_buffer.dart`: rows that a program scrolled within the screen (tmux, less, vim) were for a moment in two places, and then taken for gone, so that nothing in them could be selected.
 
 To see every change against upstream, compare this folder with that commit's `lib/`: `git diff --no-index <upstream>/lib third_party/xterm/lib`.

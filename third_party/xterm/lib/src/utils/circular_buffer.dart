@@ -262,6 +262,14 @@ class IndexAwareCircularBuffer<T extends IndexedItem> {
     return result!;
   }
 
+  /// Pocket SSH: moves the element at [from] to [to], in place of the one there.
+  /// Something else has to be stored at [from] next.
+  void move(int from, int to) {
+    RangeError.checkValueInInterval(from, 0, _length - 1, 'from');
+    RangeError.checkValueInInterval(to, 0, _length - 1, 'to');
+    if (from != to) _moveChild(from, to);
+  }
+
   /// Whether adding another element would cause the first element to be
   /// trimmed.
   bool get isFull => length == maxLength;

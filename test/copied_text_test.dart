@@ -175,6 +175,7 @@ void main() {
     // begins a point; a rule.
     for (final text in [
       '  one two\n  three',
+      '  one two three\n  five',
       '  one two three four\n    five six',
       '    one two three fo\n  five six',
       '  one two three four\n  - five six',
@@ -230,6 +231,8 @@ void main() {
       'final a = await something.that.is.long.enough;\nreturn a',
       'value = object_pairs_hook(pairs, of, things)\nvalue += 1',
       '.where((s) => s.isNotEmpty && s.length > 12)\n.join(x)',
+      '// move a file from one location to another\nawait moveFile("file.txt", "renamed.txt");',
+      '-- Remove all the rows that are too old now\nDELETE FROM runs WHERE year < 2020;',
       // YAML and settings
       'image: registry.example.org/web:latest\nrestart: unless-stopped',
       'HOST=example.org\nDATABASE_URL=postgres://db.example.org/things\nTOKEN=abc',
@@ -272,6 +275,23 @@ void main() {
         'npm install some-driver --some_long_option_version=1.2.3');
   });
 
+  test('options that did not fit, one after the other', () {
+    expect(copied(rows(48, '  python3 run_study.py --case cylinder\n  --tolerance=1e-6 -x\n  --another-long-option-name-here=890'), 0, 0, 48, 2),
+        'python3 run_study.py --case cylinder --tolerance=1e-6 -x --another-long-option-name-here=890');
+  });
+
+  test('a link or path is one again wherever it was broken', () {
+    const link = 'https://github.com/some-organisation/plus_plugins/commit/f0da4b919cec/make/ls/changes.html';
+    for (final before in ['', 'See ', 'cp -r ']) {
+      for (var columns = 30; columns < 80; columns++) {
+        // As Claude Code breaks it: from the row it is in, or from a new one.
+        final all = '$before$link';
+        final parts = [for (var i = 0; i < all.length; i += columns - 2) all.substring(i, i + columns - 2 < all.length ? i + columns - 2 : all.length)];
+        expect(copied(rows(columns, [for (final p in parts) '  $p'].join('\n')), 0, 0, columns, parts.length - 1), all, reason: '$columns');
+      }
+    }
+  });
+
   test('the name of a function in prose', () {
     expect(copied(rows(30, '  the text of that comes from\n  textOf() and is joined'), 0, 0, 30, 1),
         'the text of that comes from textOf() and is joined');
@@ -306,6 +326,7 @@ void main() {
     expect(copied(rows(13, '  図表図表図\n  表図表'), 0, 0, 13, 1), '図表図表図表図表');
     // Not so for long words that end a column before the edge.
     expect(copied(rows(15, '  one verylong\n  another1'), 0, 0, 15, 1), 'one verylong another1');
+    expect(copied(rows(40, '  设置有问题，请告诉我 了\n  configuration-file-name.yaml'), 0, 0, 40, 1), '设置有问题，请告诉我 了 configuration-file-name.yaml');
     // Korean has blanks.
     expect(copied(rows(13, '  한국 한국\n  한국'), 0, 0, 13, 1), '한국 한국 한국');
   });

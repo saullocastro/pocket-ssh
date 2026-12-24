@@ -152,13 +152,14 @@ class _Row {
     if (!long && !broken) {
       // Far from the edge, only a long word in prose is a reason to break.
       // So is a command's option.
-      if (width - end > width ~/ 4 && !_isProse && !(_shell.hasMatch(words) && _option.hasMatch(next.words))) {
+      if (width - end > width ~/ 4 && !_isProse && !(_option.hasMatch(next.words) && (_shell.hasMatch(words) || _option.hasMatch(words)))) {
         return null;
       }
       if (!words.contains(' ') && !next.words.contains(' ')) return null;
     }
-    if (_apart(next)) return null;
-    if (broken && _shell.hasMatch(next.words)) return null;
+    if (_apart(next, broken: broken)) return null;
+    // Not a row that begins with a slash: links and paths are often broken there.
+    if (broken && _shell.hasMatch(next.words) && !_slash.hasMatch(next.words)) return null;
     return broken ? '' : ' ';
   }
 
@@ -169,10 +170,10 @@ class _Row {
 
   /// Whether this and [next] look like two lines of code, commands, a table
   /// or a list of files.
-  bool _apart(_Row next) {
+  bool _apart(_Row next, {required bool broken}) {
     // The end of a statement, or of a row that says itself that it goes on.
     if (r';{}\'.contains(text[end - 1])) return true;
-    if (words.contains(' # ')) return true;
+    if (words.contains(' # ') || _comment.hasMatch(words)) return true;
     if (!_isProse && (_statement.hasMatch(next.words) || next.firstWord == words.split(' ').first)) return true;
     if (words.contains(';') && _closing.hasMatch(next.words)) return true;
     if (_entry.hasMatch(words) && _entry.hasMatch(next.words)) return true;
@@ -180,7 +181,12 @@ class _Row {
     if (_keyword.hasMatch(next.words) && _codeEnd.hasMatch(words)) return true;
     // Columns.
     if (words.contains('  ') && next.words.contains('  ')) return true;
-    if (_shell.hasMatch(words) && _shell.hasMatch(next.words) && !_goesOn.hasMatch(words)) return true;
+    if (_shell.hasMatch(words) &&
+        _shell.hasMatch(next.words) &&
+        !_goesOn.hasMatch(words) &&
+        !(broken && _slash.hasMatch(next.words))) {
+      return true;
+    }
     for (var x = text.indexOf(_bar); x >= 0; x = text.indexOf(_bar, x + 1)) {
       if (x < next.end && text[x] == next.text[x]) return true;
     }
@@ -195,11 +201,13 @@ final _prompt = RegExp(
   r'^\s*(?:(?:(?=\S*[@~/:\[(])\S[^$#%❯➜]{0,60}?|\w{2,4}-[\d.]+)?[$#%❯➜]|>|\S+@\S+ \S+>) +\S',
 );
 
-final _prose = RegExp(r"""^["'“‘(]?[\p{L}\p{M}\d\u200b]+(?:['’-][\p{L}\p{M}\d\u200b]+)*[.,;:!?)"'”’]*$""", unicode: true);
+final _prose = RegExp(r"""^["'“‘(]?[\p{L}\p{M}\d\u200b，。、；：！？（）「」《》]+(?:['’-][\p{L}\p{M}\d\u200b]+)*[.,;:!?)"'”’]*$""", unicode: true);
 
 /// `x = 1`, `a.b[0] += 2`, `call(…`, `.call(…`.
 final _statement = RegExp(r'^\.{0,2}(?:[\w.$]+(?:\[[^\]]*\])? (?:[-+*/|&:]?=|=>|->) |(?:[A-Za-z_$][\w$]*\.)*[A-Za-z_$][\w$]*\()');
 
+final _slash = RegExp(r'^\.?/');
+final _comment = RegExp(r'^(?://|--) ');
 final _option = RegExp(r'^--?[A-Za-z]');
 final _closing = RegExp(r'^(?:done|fi|esac)(?:$|[ ;|])');
 final _argument = RegExp(r'^\w+=');
@@ -207,7 +215,7 @@ final _keyword = RegExp(r'^(?:(?:return|raise|throw|continue|break|exit|assert|s
 final _codeEnd = RegExp(r'''[)\]"'\d]$''');
 
 /// `KEY=value` or `key: value`.
-final _entry = RegExp(r'^[\w.-]+(?:=|: )');
+final _entry = RegExp(r'^\w[\w.-]*(?:=|: )');
 
 final _shell = RegExp(
   r'^(?:sudo |time |nohup )?(?:apt|apt-get|awk|bash|brew|cargo|cat|cd|chmod|chown|cmake|conda|cp|curl|docker|echo|export|find|flutter|gh|git|grep|kill|'

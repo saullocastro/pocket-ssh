@@ -30,7 +30,7 @@ One Flutter codebase, no ads, no accounts, no tracking: everything stays on your
 - A font size and terminal width remembered for each host.
 - Secrets are kept in the **iOS Keychain** and, on Android, encrypted with a key held in the **Android Keystore**.
 
-Built on [dartssh2](https://pub.dev/packages/dartssh2) (a pure-Dart SSH client) and [xterm.dart](https://github.com/TerminalStudio/xterm.dart) (a copy with eight changes is in `third_party/xterm/`).
+Built on [dartssh2](https://pub.dev/packages/dartssh2) (a pure-Dart SSH client) and [xterm.dart](https://github.com/TerminalStudio/xterm.dart) (a copy with nine changes is in `third_party/xterm/`).
 
 ## Get the app
 
