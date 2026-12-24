@@ -58,11 +58,16 @@ bool isPasswordPrompt(String text) => _passwordPrompt.hasMatch(text);
 
 /// Whether the user wrote the question at the end of [text], the text before
 /// the cursor ("about the token: "): it is in what they [typed], and the
-/// program shows that. What was typed ahead of a prompt doesn't show.
+/// program shows that. What was typed ahead of a prompt doesn't show. They may
+/// have typed on already, when the program is slow to show it.
 bool isOwnQuestion(String text, String typed) {
   String close(String s) => s.replaceAll(RegExp(r'\s'), ''); // it may wrap
-  final asked = close(typed.substring(0, typed.lastIndexOf(RegExp('[:：?？]')) + 1));
-  return asked.isNotEmpty && close(text).contains(asked.substring(math.max(0, asked.length - 8)));
+  final shown = close(text);
+  return RegExp('[:：?？]').allMatches(typed).any((m) {
+    final asked = close(typed.substring(0, m.end));
+    // A colon alone may be of a password: every prompt ends with one.
+    return asked.length > 1 && shown.endsWith(asked.substring(math.max(0, asked.length - 8)));
+  });
 }
 
 /// The text before the cursor, with that of the rows above that it goes on
