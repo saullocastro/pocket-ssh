@@ -22,9 +22,13 @@ String textOf(Buffer buffer, BufferRange range) {
       final above = buffer.lines[s.line - 1];
       if (line.getCodePoint(0) == 0 && above.getWidth(above.length - 1) == 2) from = 1;
     }
-    final text = _row(line, from, to);
     // The terminal broke this row for want of room: it goes on in the next.
     final goesOn = i + 1 < rows.length && buffer.lines[rows[i + 1].line].isWrapped;
+    // A wide letter that didn't fit left the last cell empty.
+    if (goesOn && to == line.length && to > 1 && line.getCodePoint(to - 1) == 0 && line.getWidth(to - 2) != 2) {
+      if (buffer.lines[rows[i + 1].line].getWidth(0) == 2) to--;
+    }
+    final text = _row(line, from, to);
     out.write(goesOn ? text : text.trimRight());
     if (i + 1 < rows.length && !goesOn) out.write('\n');
   }

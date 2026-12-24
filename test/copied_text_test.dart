@@ -29,6 +29,11 @@ void main() {
     expect(copied(t, 0, 0, 12, 0), '図表 a');
     // Broken by the terminal in the middle of the second.
     expect(copied(screen(5, 4, '図表図表a'), 0, 0, 5, 1), '図表図表a');
+    // Broken anew for another width.
+    for (final width in [5, 7]) {
+      final t = screen(8, 4, '図表図表a図表')..resize(width, 4);
+      expect(copied(t, 0, 0, width, 2), startsWith('図表図表a図表'), reason: '$width');
+    }
     // Not one: a blank row goes on in the next.
     expect(copied(screen(5, 4, 'abcde\x1b[1;5H fg\x1b[2;1H\x1b[1X'), 0, 0, 5, 1), 'abcd  g');
   });

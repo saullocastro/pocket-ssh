@@ -91,4 +91,20 @@ void main() {
       expect(t.buffer.lines[1].getForeground(0), CellColor.named | NamedColor.red);
     }
   });
+
+  test('wide letters are broken anew for any width', () {
+    for (var from = 4; from < 40; from++) {
+      for (var to = 4; to < 40; to++) {
+        final t = Terminal(maxLines: 1000)..resize(from, 6)..write('a${'図表' * 30}\r\nnext');
+        expect(() => t.resize(to, 6), returnsNormally, reason: '$from -> $to');
+        var letters = 0;
+        for (var y = 0; y < t.buffer.lines.length; y++) {
+          for (var x = 0; x < to; x++) {
+            if (t.buffer.lines[y].getWidth(x) == 2) letters++;
+          }
+        }
+        expect(letters, 60, reason: '$from -> $to');
+      }
+    }
+  });
 }
