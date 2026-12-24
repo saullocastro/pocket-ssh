@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../services/sessions.dart';
+import '../services/store.dart';
 import 'host_list_screen.dart';
 import 'terminal_screen.dart';
 
@@ -25,6 +26,51 @@ class _HomeScreenState extends State<HomeScreen> {
   void initState() {
     super.initState();
     _sessions.addListener(_changed);
+    _reopen();
+  }
+
+  /// The sessions as last saved, once those of the last time have been read.
+  String? _saved;
+
+  /// Opens the sessions that were open when the system closed the app (it
+  /// does, to have room for others), and shows the one that was on screen:
+  /// with a startup command, back in the same zellij session. Those closed
+  /// in the app stay closed.
+  Future<void> _reopen() async {
+    try {
+      final last = await Store.openSessions();
+      if (last.ids.isNotEmpty) {
+        final hosts = {for (final h in await Store.loadHosts()) h.id: h};
+        if (!mounted) return;
+        final before = _sessions.current; // opened by hand meanwhile
+        final touched = !_sessions.isEmpty;
+        OpenSession? shown;
+        for (final id in last.ids) {
+          final host = hosts[id];
+          if (host == null || _sessions.forHost(id) != null) continue;
+          final s = _sessions.open(host);
+          if (id == last.current) shown = s;
+        }
+        final show = touched ? before : shown;
+        show == null ? _sessions.showList() : _sessions.show(show);
+      }
+    } catch (_) {
+      // Then the list of hosts, as ever.
+    }
+    if (!mounted) return;
+    _saved = '';
+    _saveOpen();
+  }
+
+  /// Keeps which sessions are open, for [_reopen].
+  void _saveOpen() {
+    if (_saved == null) return;
+    final ids = [for (final s in _sessions.all) s.host.id];
+    final current = _sessions.current?.host.id;
+    final now = '$ids $current';
+    if (now == _saved) return;
+    _saved = now;
+    Store.setOpenSessions(ids, current).catchError((Object _) {});
   }
 
   @override
@@ -34,7 +80,10 @@ class _HomeScreenState extends State<HomeScreen> {
     super.dispose();
   }
 
-  void _changed() => setState(() {});
+  void _changed() {
+    setState(() {});
+    _saveOpen();
+  }
 
   Future<void> _onBack() async {
     if (_sessions.current != null) {

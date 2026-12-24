@@ -76,6 +76,7 @@ class _HostListScreenState extends State<HostListScreen> {
     if (ok != true) return;
     setState(() => _hosts.removeWhere((h) => h.id == host.id));
     await _save();
+    await Store.forget(host.id);
   }
 
   Future<void> _duplicate(Host host) async {

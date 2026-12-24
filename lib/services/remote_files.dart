@@ -57,6 +57,12 @@ class Transfer {
     _cancelled = true;
     _cancel.complete();
   }
+
+  /// Waits for [step] unless the transfer is cancelled first.
+  Future<T> orCancelled<T>(Future<T> step) {
+    step.ignore(); // its late error, if any, is not needed once cancelled
+    return Future.any<T>([step, _cancel.future.then<T>((_) => throw const TransferCancelled())]);
+  }
 }
 
 // ------------------------------------------------------------------ paths
@@ -162,6 +168,21 @@ class RemoteFiles {
     sftp.close();
   }
 
+  /// What still runs after an operation ended: removing a partial file.
+  Future<void> _tidying = Future.value();
+
+  void _tidy(Future<void> step) {
+    step.ignore();
+    _tidying = Future.wait([_tidying, step]).then((_) {}, onError: (Object _) {});
+  }
+
+  /// Closes once nothing is left to clean up on the server, or it takes too
+  /// long.
+  Future<void> closeWhenTidy() async {
+    await _tidying.timeout(const Duration(seconds: 20), onTimeout: () {});
+    close();
+  }
+
   /// The absolute path of the login folder.
   Future<String> home() async => normalizePath(await sftp.absolute('.'));
 
@@ -210,7 +231,9 @@ class RemoteFiles {
 
   Future<bool> isDirectory(String path) async => (await sftp.stat(path)).isDirectory;
 
-  Future<void> mkdir(String path) => sftp.mkdir(path);
+  /// Makes a folder; a [private] one is for its owner only.
+  Future<void> mkdir(String path, {bool private = false}) =>
+      sftp.mkdir(path, private ? SftpFileAttrs(mode: const SftpFileMode.value(0x1c0)) : null); // 0700
 
   Future<void> rename(String from, String to) => sftp.rename(from, to);
 
@@ -340,7 +363,7 @@ class RemoteFiles {
       rethrow;
     } catch (_) {
       // If the server answers after all, close and remove what it opened.
-      unawaited(opening.then((f) async {
+      _tidy(opening.then((f) async {
         await _quietly(f.close);
         await _quietly(() => sftp.remove(temp));
       }, onError: (Object _) {}));
@@ -381,7 +404,7 @@ class RemoteFiles {
     }();
     // Remove the temporary file only once the steps above have failed, never
     // while they may still be running on the server.
-    unawaited(finishing.then((_) {}, onError: (Object _) async {
+    _tidy(finishing.then((_) {}, onError: (Object _) async {
       if (!keepTemp) await _quietly(() => sftp.remove(temp));
     }));
     // If the server stops answering, stop waiting but let the steps run on:
@@ -431,7 +454,7 @@ class RemoteFiles {
       unawaited(input.cancel());
       unawaited(source.close());
       // Return at once; on a stalled connection this can take a while.
-      unawaited(() async {
+      _tidy(() async {
         await _quietly(writer.abort);
         await _quietly(file.close);
         if (cleanupOnCancel != null) await _quietly(cleanupOnCancel);

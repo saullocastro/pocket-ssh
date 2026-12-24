@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
+import '../services/attachments.dart';
 import '../services/remote_files.dart';
 import '../services/store.dart';
 import '../widgets/empty_state.dart';
@@ -487,7 +488,8 @@ class _SftpScreenState extends State<SftpScreen> {
         _failed(e, 'Upload failed');
       }
     } finally {
-      FilePicker.clearTemporaryFiles().catchError((Object _) {});
+      // Not those still on their way from a compose bar.
+      if (!Attachments.anyWaiting) FilePicker.clearTemporaryFiles().catchError((Object _) {});
     }
     if (!mounted || _error != null) return;
     if (dir == _path) await _refresh();

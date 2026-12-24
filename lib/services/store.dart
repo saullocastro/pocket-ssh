@@ -46,4 +46,36 @@ class Store {
 
   static Future<void> setPref(String key, String value) =>
       _storage.write(key: 'pref_$key', value: value);
+
+  static Future<void> removePref(String key) => _storage.delete(key: 'pref_$key');
+
+  /// The message being written to host [id], kept in case the app is closed
+  /// meanwhile. Not for a host that isn't saved, such as a quick connection:
+  /// it never comes back.
+  static Future<String?> draft(String id) => pref('draft_$id');
+
+  static Future<void> setDraft(String id, String text) async {
+    if (text.trim().isEmpty) return removePref('draft_$id');
+    if ((await loadHosts()).any((h) => h.id == id)) await setPref('draft_$id', text);
+  }
+
+  /// Forgets what is kept about host [id] besides the host itself.
+  static Future<void> forget(String id) async {
+    for (final key in ['draft_$id', 'font_$id', 'columns_$id', 'sftp_path_$id']) {
+      await removePref(key);
+    }
+  }
+
+  /// The hosts whose sessions are open, in order, and the one on screen.
+  static Future<({List<String> ids, String? current})> openSessions() async {
+    try {
+      final j = jsonDecode(await pref('open_sessions') ?? '{}') as Map<String, dynamic>;
+      return (ids: ((j['ids'] as List?) ?? const []).cast<String>().toList(), current: j['current'] as String?);
+    } catch (_) {
+      return (ids: const <String>[], current: null);
+    }
+  }
+
+  static Future<void> setOpenSessions(List<String> ids, String? current) =>
+      ids.isEmpty ? removePref('open_sessions') : setPref('open_sessions', jsonEncode({'ids': ids, 'current': current}));
 }

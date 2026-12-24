@@ -3,13 +3,18 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:dartssh2/dartssh2.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/services.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:xterm/xterm.dart';
 
 import '../models/host.dart';
+import '../services/attachments.dart';
+import '../services/links.dart';
+import '../services/remote_files.dart';
 import '../services/sessions.dart';
 import '../services/soft_keyboard.dart';
 import '../services/store.dart';
@@ -189,6 +194,20 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
   late bool _keepScreenOn = widget.host.keepScreenOn;
 
   final _compose = TextEditingController();
+
+  /// Files picked in the compose bar, on their way to the server.
+  late final _attachments = Attachments(
+    client: () => _status == _Status.connected ? _client : null,
+    onUploaded: _insertPath,
+    onStart: _transferStarted,
+    onEnd: _transferEnded,
+    onSuspect: () {
+      if (_status == _Status.connected && _allTransfers == 0) _checkAlive('The server stopped answering.');
+    },
+  );
+
+  /// Links the program put behind text.
+  final _hiddenLinks = HiddenLinks();
   final _composeFocus = FocusNode();
 
   Host get h => widget.host;
@@ -204,6 +223,9 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     super.initState();
     _terminal.onOutput = _onInput;
     _terminal.addListener(_lookForPassword);
+    _terminal.onPrivateOSC = (code, args) {
+      if (code == '8') _hiddenLinks.add(args);
+    };
     _terminal.onResize = (w, ht, pw, ph) {
       try {
         _session?.resizeTerminal(w, ht, pw, ph);
@@ -234,6 +256,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     _focus.addListener(_onTerminalFocus);
     SoftKeyboard.visible.addListener(_onKeyboardVisible);
     _composeFocus.addListener(_onComposeFocus);
+    _compose.addListener(_draftChanged);
     _loadPrefs();
     _connect();
   }
@@ -244,13 +267,51 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     final compose = await Store.pref('compose_open');
     final suggestions = await Store.pref('suggestions');
     _tapHintShown = await Store.pref('keyboard_hint') == 'true';
+    final draft = await Store.draft(h.id) ?? '';
     if (!mounted) return;
     setState(() {
       if (size != null) _fontSize = size;
       if (columns != null) _columns = columns;
       _composeOpen = compose == 'true';
       _suggestions = suggestions == null ? _suggestionsDefault : suggestions == 'true';
+      if (draft.isNotEmpty) {
+        final begun = _compose.text; // while it was read
+        _compose.text = begun.trim().isEmpty ? draft : '$draft\n\n$begun';
+        _composeOpen = true;
+      }
     });
+    _draftSaved = draft;
+    _draftChanged();
+  }
+
+  // ------------------------------------------------------------------ draft
+
+  /// What is kept of the message being written, should the system close the
+  /// app meanwhile; null until it has been read.
+  String? _draftSaved;
+  Timer? _draftTimer;
+  Future<void> _draftWrites = Future.value();
+
+  /// What would have to be written again: messages the server hasn't
+  /// confirmed, and what is in the compose bar.
+  String get _draft => [
+        for (final m in _unconfirmed) m.text,
+        if (_compose.text.trim().isNotEmpty) _compose.text,
+      ].join('\n\n');
+
+  void _draftChanged() {
+    if (_draftSaved == null || _draft == _draftSaved) return;
+    _draftTimer ??= Timer(const Duration(seconds: 1), _saveDraft);
+  }
+
+  void _saveDraft() {
+    _draftTimer?.cancel();
+    _draftTimer = null;
+    final text = _draft;
+    if (_draftSaved == null || text == _draftSaved) return;
+    _draftSaved = text;
+    final id = h.id;
+    _draftWrites = _draftWrites.then((_) => Store.setDraft(id, text)).catchError((Object _) {});
   }
 
   /// Ctrl or Alt. The keyboard starts anew, or it would send the space after
@@ -611,6 +672,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     // passing between on and off screen.
     _visible = state == AppLifecycleState.resumed || state == AppLifecycleState.inactive;
     if (!_visible) {
+      _saveDraft(); // the system may close the app without a word
       _retryTimer?.cancel();
       _attemptCheck?.cancel(); // armed again on coming back
       _stopCountdown();
@@ -755,6 +817,12 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
   int _heard = 0;
   int _heardAtTick = 0;
 
+  /// Checks in a row that found nothing had come from the server during a
+  /// file transfer. The server says so for each piece it gets, so after a
+  /// minute of silence the connection is dead, however slow the link.
+  int _silentTicks = 0;
+  static const _silentTicksInTransfer = 6;
+
   /// A shell that ends by itself this soon after the login (`exec zellij
   /// attach main` with no session "main", say) doesn't start the automatic
   /// retries over on the next login, so they run out instead of logging
@@ -767,6 +835,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
   void _startHeartbeat(int gen) {
     _heartbeat?.cancel();
     _heardAtTick = _heard;
+    _silentTicks = 0;
     _heartbeat = Timer.periodic(_heartbeatEvery, (_) {
       if (gen != _generation || _status != _Status.connected) {
         _stopHeartbeat();
@@ -774,10 +843,18 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
       }
       final quiet = _heard == _heardAtTick;
       _heardAtTick = _heard;
+      _silentTicks = quiet && _visible && _transfers > 0 ? _silentTicks + 1 : 0;
+      if (_silentTicks >= _silentTicksInTransfer) {
+        _client?.close();
+        _retries = 0;
+        _onClosed(gen, 'The server stopped answering.');
+        return;
+      }
       if (!quiet || _pinging) return;
       // No verdict: off screen, the system may hold the app's timers and
       // the network (it is checked on coming back); during this session's
-      // file transfer, a reply waits behind the file's data. The ping still
+      // file transfer, a reply waits behind the file's data (but see
+      // [_silentTicks]). The ping still
       // keeps the connection from being forgotten, and lets TCP find out
       // in time if it is dead.
       if (!_visible || _transfers > 0) {
@@ -881,6 +958,8 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     _passwordTimer?.cancel();
     _insetTimer?.cancel();
     if (_wakelockVotes.remove(this)) _applyWakelock();
+    _saveDraft();
+    _attachments.dispose();
     _compose.dispose();
     _composeFocus.dispose();
     _allTransfers -= _transfers;
@@ -1000,6 +1079,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
       setState(() => _status = _Status.connected);
       _viewKey.currentState?.forgetTyped(); // a new line, with nothing on it
       _report();
+      _attachments.connected();
       // Not over another session or the host list: it waits until this
       // one is shown.
       if (_filesAfterLogin && widget.active) {
@@ -1436,6 +1516,10 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
 
   Future<void> _send({required bool enter}) async {
     final text = _compose.text.replaceAll('\r\n', '\n');
+    if (!_attachments.isEmpty && _attachments.error == null) {
+      _snack('A file is still on its way to the server. Send once its path is in the message.', seconds: 4);
+      return;
+    }
     if (_session == null) {
       // The text stays, to send once connected.
       if (_status == _Status.closed) {
@@ -1466,18 +1550,167 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     if (!identical(client, _client)) return;
     final upTo = _sentCount;
     client.ping().then((_) {
-      if (identical(client, _client)) _unconfirmed.removeWhere((m) => m.id <= upTo);
+      if (!identical(client, _client)) return;
+      _unconfirmed.removeWhere((m) => m.id <= upTo);
+      if (mounted) _draftChanged();
     }, onError: (Object _) {});
+  }
+
+  // ------------------------------------------------------------ attachments
+
+  Future<void> _attach({required bool picture}) async {
+    try {
+      final files = await FilePicker.pickFiles(
+        type: picture ? FileType.image : FileType.any,
+        // An iPhone's photos as JPEG: agents can't read HEIC.
+        darwinOptions: const DarwinOptions(assetRepresentationMode: DarwinAssetRepresentationMode.compatible),
+      );
+      if (mounted) _attachments.add(files);
+    } catch (e) {
+      _snack('Could not open the file picker: $e');
+    }
+  }
+
+  /// Puts the path of an uploaded file in the message, where the cursor is;
+  /// ahead of a word being typed, not in the middle of it.
+  void _insertPath(String path) {
+    if (!mounted) return;
+    final v = _compose.value;
+    final typing = v.composing.isValid && !v.composing.isCollapsed;
+    final at = typing ? v.composing.start : (v.selection.isValid ? v.selection.end : v.text.length);
+    final before = v.text.substring(0, at);
+    final after = v.text.substring(at);
+    final piece = '${before.isEmpty || before.endsWith(' ') || before.endsWith('\n') ? '' : ' '}$path'
+        '${after.startsWith(' ') || after.startsWith('\n') ? '' : ' '}';
+    final selection = !v.selection.isValid
+        ? TextSelection.collapsed(offset: before.length + piece.length)
+        : TextSelection(
+            baseOffset: v.selection.baseOffset + (v.selection.baseOffset >= at ? piece.length : 0),
+            extentOffset: v.selection.extentOffset + (v.selection.extentOffset >= at ? piece.length : 0),
+          );
+    _compose.value = TextEditingValue(
+      text: '$before$piece$after',
+      selection: selection,
+      composing: typing
+          ? TextRange(start: v.composing.start + piece.length, end: v.composing.end + piece.length)
+          : TextRange.empty,
+    );
+    setState(() => _composeOpen = true);
+  }
+
+  /// How the picked files are doing, above the compose bar.
+  Widget _uploadBar() => ListenableBuilder(
+        listenable: _attachments,
+        builder: (context, _) {
+          final a = _attachments;
+          if (a.isEmpty) return const SizedBox.shrink();
+          final error = a.error;
+          final t = a.transfer;
+          final more = a.length > 1 ? ' (${a.length - 1} more to go)' : '';
+          final text = error != null
+              ? 'Could not send ${a.name}: $error'
+              : t == null
+                  ? '${a.name} waits for the connection$more'
+                  : 'Sending ${a.name}$more';
+          return Material(
+            color: TerminalColors.panel,
+            child: Row(
+              children: [
+                const SizedBox(width: 12),
+                if (error != null)
+                  const Icon(Icons.error_outline, size: 20, color: TerminalColors.disconnected)
+                else
+                  _UploadProgress(transfer: t),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(text,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(color: Colors.white70, fontSize: 13)),
+                ),
+                if (error != null)
+                  IconButton(
+                    tooltip: 'Try again',
+                    icon: const Icon(Icons.refresh, color: Colors.white),
+                    onPressed: a.retry,
+                  ),
+                IconButton(
+                  tooltip: 'Don\'t send the file',
+                  icon: const Icon(Icons.close, color: Colors.white),
+                  onPressed: a.cancel,
+                ),
+              ],
+            ),
+          );
+        },
+      );
+
+  // ------------------------------------------------------------------ links
+
+  Future<void> _showLinks() async {
+    final links = linksIn(_terminal.buffer);
+    for (final l in _hiddenLinks.newestFirst) {
+      if (!links.contains(l)) links.add(l);
+    }
+    if (links.isEmpty) {
+      _snack('No web links in the terminal');
+      return;
+    }
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          children: [
+            for (final link in links)
+              ListTile(
+                title: Text(link, maxLines: 4, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 14)),
+                trailing: IconButton(
+                  tooltip: 'Copy link',
+                  icon: const Icon(Icons.content_copy),
+                  onPressed: () {
+                    Navigator.pop(ctx);
+                    Clipboard.setData(ClipboardData(text: link));
+                    _snack('Link copied');
+                  },
+                ),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _openLink(link);
+                },
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openLink(String link) async {
+    var opened = false;
+    try {
+      opened = await launchUrl(Uri.parse(link), mode: LaunchMode.externalApplication);
+    } catch (_) {}
+    if (!opened) _snack('Could not open the link');
   }
 
   Widget _composeBar() {
     return Material(
       color: TerminalColors.panel,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(8, 6, 0, 0),
+        padding: const EdgeInsets.fromLTRB(0, 6, 0, 0),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [
+            PopupMenuButton<bool>(
+              tooltip: 'Attach a picture or file',
+              icon: const Icon(Icons.attach_file, color: Colors.white70),
+              onSelected: (picture) => _attach(picture: picture),
+              itemBuilder: (_) => const [
+                PopupMenuItem(value: true, child: Text('Photo or screenshot')),
+                PopupMenuItem(value: false, child: Text('File')),
+              ],
+            ),
             Expanded(
               child: TextField(
                 controller: _compose,
@@ -1963,6 +2196,8 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
                     _toggleKeepScreenOn();
                   case 'files':
                     _openFiles();
+                  case 'links':
+                    await _showLinks();
                   case 'disconnect':
                     _disconnect();
                     _write('\r\n\x1b[90mDisconnected.\x1b[0m\r\n');
@@ -1975,6 +2210,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
                   const PopupMenuItem(value: 'files', child: Text('Files (SFTP)')),
                 const PopupMenuItem(value: 'paste', child: Text('Paste')),
                 const PopupMenuItem(value: 'copy', child: Text('Copy selection')),
+                const PopupMenuItem(value: 'links', child: Text('Links…')),
                 const PopupMenuItem(value: 'bigger', child: Text('Larger text')),
                 const PopupMenuItem(value: 'smaller', child: Text('Smaller text')),
                 PopupMenuItem(
@@ -2022,6 +2258,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
                 key: _bottomBars,
                 mainAxisSize: MainAxisSize.min,
                 children: [
+                  _uploadBar(),
                   if (_composeOpen) _composeBar(),
                   ExtraKeysBar(
                     ctrl: _ctrl,
@@ -2050,6 +2287,44 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
         }
       },
       child: screen,
+    );
+  }
+}
+
+/// The ring that fills as a file goes out; a clock while it has to wait.
+class _UploadProgress extends StatefulWidget {
+  const _UploadProgress({required this.transfer});
+
+  final Transfer? transfer;
+
+  @override
+  State<_UploadProgress> createState() => _UploadProgressState();
+}
+
+class _UploadProgressState extends State<_UploadProgress> {
+  late final Timer _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    _timer = Timer.periodic(const Duration(milliseconds: 250), (_) => setState(() {}));
+  }
+
+  @override
+  void dispose() {
+    _timer.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = widget.transfer;
+    return SizedBox(
+      width: 20,
+      height: 20,
+      child: t == null
+          ? const Icon(Icons.schedule, size: 20, color: Colors.white70)
+          : CircularProgressIndicator(strokeWidth: 3, value: t.fraction, color: TerminalColors.accent),
     );
   }
 }
