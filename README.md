@@ -26,10 +26,11 @@ One Flutter codebase, no ads, no accounts, no tracking: everything stays on your
 - **Compose bar** for writing to command-line agents such as Claude Code. It's a normal text box with autocorrect and voice dictation. A multi-line message goes in as one paste, followed by Enter. Hold the send button to insert the text without Enter. The paperclip attaches a photo or a file: it is uploaded, and its path put in the message. A message you haven't sent is still there after the phone closed the app.
 - The phone **vibrates on the terminal bell**, for example when an agent is waiting for you.
 - **Links**: *Links…* in the ⋮ menu lists the web addresses in the terminal, to open or copy, also those broken over several lines.
-- Copy and paste, and a font size and terminal width remembered for each host.
+- **Copy and paste**: long-press to select (drag on for more) and tap *Copy*. What you select in zellij or tmux goes to the phone's clipboard too (and in vim, if it is set up to copy through the terminal, OSC 52).
+- A font size and terminal width remembered for each host.
 - Secrets are kept in the **iOS Keychain** and, on Android, encrypted with a key held in the **Android Keystore**.
 
-Built on [dartssh2](https://pub.dev/packages/dartssh2) (a pure-Dart SSH client) and [xterm.dart](https://github.com/TerminalStudio/xterm.dart) (a copy with five changes is in `third_party/xterm/`).
+Built on [dartssh2](https://pub.dev/packages/dartssh2) (a pure-Dart SSH client) and [xterm.dart](https://github.com/TerminalStudio/xterm.dart) (a copy with six changes is in `third_party/xterm/`).
 
 ## Get the app
 
@@ -81,7 +82,7 @@ Tests: `flutter test`. The SFTP tests also run against a local SSH server when `
    - Swipe up and down to scroll back. Drag the scroll bar on the right to jump, or tap ⇊ to go back to the end.
    - Pinch with two fingers to make the text bigger or smaller.
    - For wide output, choose **⋮ → Terminal width** and pick, say, 120 columns: the terminal gets wider than the screen and you swipe sideways to pan.
-   - Long-press to select text, then use the **⋮** menu to copy or paste.
+   - Long-press to select text, drag on for more, and tap **Copy**. Paste from the **⋮** menu.
    - Tap ← to go back to the host list: the session stays open, listed under *Open sessions*. Connect to another host, then switch between the sessions with the sessions button at the top of the terminal. **⋮ → Close session** (or ✕ in the list) ends one.
 
 ### With zellij and Claude agents

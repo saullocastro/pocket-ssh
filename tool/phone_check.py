@@ -162,7 +162,7 @@ def add_keyboard():
     </application>""", 1))
 
 
-def floating():
+def floating(tries=3):
     """The app must know that it closes, though that frees no room."""
     # With gestures, Android adds room for the buttons below a keyboard.
     adb("shell", "cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.threebutton")
@@ -175,6 +175,10 @@ def floating():
     expect("a keyboard is there", lambda: told().split()[0], "true")
     time.sleep(5)
     used = adb("shell", "settings get secure default_input_method")
+    if not used.endswith(".FloatingKeyboard") and tries > 1:
+        # Android sometimes goes back to its own right after an app restarts.
+        print("again: " + used)
+        return floating(tries - 1)
     if not used.endswith(".FloatingKeyboard"):
         fail("another keyboard is used: " + used)
     print("it takes", told().split()[1], "of room")

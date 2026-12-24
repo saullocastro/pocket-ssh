@@ -2,6 +2,15 @@
 
 Newest first. Each `## X.Y.Z (date)` section becomes the notes of the GitHub Release for `vX.Y.Z`.
 
+## 1.7.1 (2026-12-24)
+
+- **Copying from a session works as you would expect.**
+  - Select text with a long press (drag on for more) or a double tap, and a bar with **Copy** comes up beside it. What you selected is copied, even if the program has drawn something else there since.
+  - What you select in zellij or tmux itself now reaches the phone's clipboard (and in vim, if it is set up to copy through the terminal). They hand it to the terminal to copy, which the app ignored, though zellij said it was copied. The app shows what was copied, and does this only for the session on screen. A program can't read the clipboard.
+  - Gaps that a program jumps over instead of writing blanks are copied as blanks: "hello world" could come out as "helloworld". The blanks at the ends of rows, and the frame of a zellij pane that fills the screen, are left out.
+  - A selection can start or end on an empty spot, such as past the end of a short row.
+- The note that a message may have arrived no longer covers that message after a restart, and waits until the Files screen is closed.
+
 ## 1.7.0 (2026-12-24)
 
 - **Attach a photo or a file to a message.** The paperclip in the compose bar uploads what you pick to the folder `pocket-ssh-files` in your home folder on the server (made for you alone, if it isn't there) and puts the path in the message, for the agent to read. If the connection drops on the way, the file waits and is sent again once it is back. *Send* waits for the file, and ✕ gives it up. Nothing on the server is replaced: a second `plot.png` becomes `plot-2.png`. An iPhone's photos go as JPEG.

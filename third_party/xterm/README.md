@@ -1,6 +1,6 @@
-# xterm.dart, with five changes
+# xterm.dart, with six changes
 
-This is [xterm.dart](https://github.com/TerminalStudio/xterm.dart) 4.0.0 at upstream commit `d35ba2cc72d0b89b0fd19af69d57df2c02f26a16` (MIT licence, see [LICENSE](LICENSE)): its `lib/` folder, unchanged except for the five changes below, each marked with a `Pocket SSH:` comment. Pocket SSH uses it through a path dependency in `pubspec.yaml`.
+This is [xterm.dart](https://github.com/TerminalStudio/xterm.dart) 4.0.0 at upstream commit `d35ba2cc72d0b89b0fd19af69d57df2c02f26a16` (MIT licence, see [LICENSE](LICENSE)): its `lib/` folder, unchanged except for the six changes below, each marked with a `Pocket SSH:` comment. Pocket SSH uses it through a path dependency in `pubspec.yaml`.
 
 ## The changes
 
@@ -13,5 +13,7 @@ This is [xterm.dart](https://github.com/TerminalStudio/xterm.dart) 4.0.0 at upst
 `lib/src/ui/powerline.dart` (new) and `lib/src/ui/painter.dart`: the Powerline separators (U+E0B0 to U+E0BF) are drawn as shapes filling the cell, instead of with the font. They are private use characters that phone fonts don't have, so zellij's bars showed a box at each edge of a tab. So are the medium triangles (U+23F4 to U+23F7), which phone fonts don't have either: Claude Code marks its mode with two of them.
 
 `lib/src/ui/custom_text_edit.dart` and `lib/src/terminal_view.dart`: with the new `suggestions`, the phone's keyboard may suggest and complete words. Upstream asks for an e-mail field without suggestions, and holds back a word that is being composed until it ends, during which other keys don't work. With `suggestions`, the text the keyboard keeps is followed instead: each change of it is sent at once, as backspaces and letters, so a word that is picked replaces the one begun. The caller says with `forgetTyped` when something else changed the line (another key, a paste, a new connection), as the keyboard must not reach back beyond that. Also, whatever `suggestions` is: an iPhone doesn't turn `--` and `"` into dashes and curly quotes, and a keyboard that is opened again starts with an empty text.
+
+`lib/src/ui/render.dart`: a long press dragged on selects whole words, but upstream ignored a drag that started on a blank and any move that ended on one, so a selection couldn't be drawn to the end of a short row. Such a drag now selects from or up to that blank.
 
 To see every change against upstream, compare this folder with that commit's `lib/`: `git diff --no-index <upstream>/lib third_party/xterm/lib`.
