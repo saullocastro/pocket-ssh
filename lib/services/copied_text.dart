@@ -16,16 +16,16 @@ String textOf(Buffer buffer, BufferRange range, {bool asShown = false}) {
   final framed = segments.every((s) => _framed(buffer.lines[s.line]));
   final rows = [for (final s in segments) _Row(buffer, s.line, framed ? 1 : 0)];
   final margin = asShown ? 0 : _margin(rows);
+  final glues = [for (var i = 0; i + 1 < rows.length; i++) asShown ? null : rows[i].glue(rows[i + 1])];
 
   final out = StringBuffer();
   for (final (i, s) in segments.indexed) {
     final row = rows[i];
     final next = i + 1 < rows.length ? rows[i + 1] : null;
     // What a row before this one was joined with begins after its indent.
-    final glue = i > 0 && !asShown ? rows[i - 1].glue(row) : null;
+    final glue = i > 0 ? glues[i - 1] : null;
     var from = math.max(s.start ?? 0, row.left);
     if (glue != null) {
-      out.write(glue);
       from = math.max(from, row.left + row.indent);
     } else if (!row.wrapped || i == 0) {
       from = math.max(from, row.left + math.min(margin, row.indent));
@@ -43,9 +43,10 @@ String textOf(Buffer buffer, BufferRange range, {bool asShown = false}) {
       if (next.line.getWidth(0) == 2) to--;
     }
     final text = _text(row.line, from, to);
+    if (glue != null && out.isNotEmpty && text.trim().isNotEmpty) out.write(glue);
     out.write(goesOn ? text : text.trimRight());
     if (next == null || goesOn) continue;
-    if (asShown || row.glue(next) == null) out.write('\n');
+    if (glues[i] == null) out.write('\n');
   }
   return out.toString();
 }
@@ -70,30 +71,11 @@ final _bullet = RegExp(r'(?:[-*+•◦▪‣●⏺○✻✽✶✳✢·⎿❯>#�
 
 /// A row of the screen: what is in it from [left] to [right], its pane.
 class _Row {
-  _Row(Buffer buffer, int y, this.left) : line = buffer.lines[y], fullScreen = buffer.isAltBuffer {
-    right = line.length - left;
-    wrapped = left == 0 && line.isWrapped;
-    // One character for each column, so that lengths are columns.
-    final cells = StringBuffer();
-    for (var x = left; x < right; x++) {
-      final c = line.getCodePoint(x);
-      if (c != 0) {
-        cells.write(c > 0xffff ? '\ufffd' : String.fromCharCode(c));
-      } else {
-        cells.write(x > left && line.getWidth(x - 1) == 2 ? _half : ' ');
-      }
-    }
-    text = cells.toString().trimRight();
-    end = text.length;
-    indent = end - text.trimLeft().length;
-    final bullet = _bullet.matchAsPrefix(text, indent);
-    begins = bullet != null;
-    var start = bullet?.end ?? indent;
-    while (start < end && text[start] == ' ') {
-      start++;
-    }
-    textIndent = start;
-  }
+  _Row(Buffer buffer, int y, this.left)
+    : line = buffer.lines[y],
+      right = buffer.lines[y].length - left,
+      wrapped = left == 0 && buffer.lines[y].isWrapped,
+      fullScreen = buffer.isAltBuffer;
 
   static const _half = '\u200b';
 
@@ -101,45 +83,131 @@ class _Row {
 
   /// In a full-screen program, such as zellij.
   final bool fullScreen;
-  final int left;
-  late final int right;
-  late final bool wrapped;
-  late final String text;
+  final int left, right;
+  final bool wrapped;
+
+  /// One character for each column, so that lengths are columns.
+  late final String text = () {
+    final cells = StringBuffer();
+    for (var x = left; x < right; x++) {
+      final c = line.getCodePoint(x);
+      if (c != 0) {
+        cells.write(c > 0xffff ? '\ufffd' : (c == 0xa0 ? ' ' : String.fromCharCode(c)));
+      } else {
+        cells.write(x > left && line.getWidth(x - 1) == 2 ? _half : ' ');
+      }
+    }
+    return cells.toString().trimRight();
+  }();
 
   /// Where the text ends, and where it begins, with and after its bullet.
-  late final int end, indent, textIndent;
-  late final bool begins;
+  late final int end = text.length;
+  late final int indent = end - text.trimLeft().length;
+  late final Match? _point = _bullet.matchAsPrefix(text, indent);
+  late final int textIndent = () {
+    var start = _point?.end ?? indent;
+    while (start < end && text[start] == ' ') {
+      start++;
+    }
+    return start;
+  }();
+  bool get begins => _point != null;
+  late final String words = text.substring(textIndent);
 
   int get width => right - left;
   int get lastWord => end - (text.lastIndexOf(' ') + 1);
-  int get firstWord {
-    final space = text.indexOf(' ', indent);
-    return (space < 0 ? end : space) - indent;
-  }
+  String get firstWord => words.split(' ').first;
+
+  /// A shell's prompt with a command, or (see [glue]) the rest of one.
+  late bool command = _prompt.hasMatch(text);
 
   /// What was between the end of this row and [next] before a program broke
   /// them apart for want of room; null if the break is one of the text.
+  ///
+  /// The screen doesn't say, so this is a judgement. If in doubt the break
+  /// stays: two commands made one do harm, a break too many is only seen.
   String? glue(_Row next) {
     if (end == 0 || next.end == 0 || next.wrapped) return null;
     if (next.indent == 0 || (next.indent == 1 && textIndent != 1)) {
       // zellij breaks a shell's rows like a terminal: right at the edge, be
       // it in a word, or before or after a blank. (A shell outside of it has
-      // its rows marked as wrapped.)
-      if (!fullScreen || next.begins || '─━═'.contains(text[end - 1])) return null;
-      if (next.indent == 1) return end == width ? ' ' : null;
-      return end == width ? '' : (end == width - 1 ? ' ' : null);
+      // its rows marked as wrapped.) Only a command is known to go on: what
+      // programs write may just be that long.
+      if (!fullScreen || !command || next.begins || next.command) return null;
+      final glue = end == width ? ' ' * next.indent : (end == width - 1 && next.indent == 0 ? ' ' : null);
+      if (glue != null) next.command = true;
+      return glue;
     }
     if (next.begins || next.indent != textIndent || end == textIndent) return null;
-    // Code: a statement ends here.
-    if (';{}'.contains(text[end - 1])) return null;
+    final first = next.firstWord.length;
     // The next word would have had room.
-    if (end + 1 + next.firstWord <= width) return null;
+    if (end + 1 + first <= width) return null;
+    // A word too long for any row, such as a link, begins a row of its own.
+    final long = next.end == width && first == width - next.indent;
+    // Far from the edge, only a long word of prose is a reason to break.
     // Only a word too long for any row is broken itself, such as a link; or
     // Chinese, which has no blanks, and leaves a column if a letter needs two.
     final full = end == width || (end == width - 1 && next.text.startsWith(_half, next.indent + 1));
-    return full && lastWord + next.firstWord > width - next.indent ? '' : ' ';
+    final broken = full && lastWord + first > width - next.indent && !''')"';,'''.contains(text[end - 1]);
+    if (!long && !broken) {
+      // Far from the edge, only a long word in prose is a reason to break.
+      if (width - end > width ~/ 4 && !_isProse && !_prose.hasMatch(next.firstWord)) return null;
+      if (!words.contains(' ') && !next.words.contains(' ')) return null;
+    }
+    if (_apart(next)) return null;
+    return broken ? '' : ' ';
+  }
+
+  bool get _isProse {
+    final all = words.split(' ');
+    return all.length > 2 && !_shell.hasMatch(words) && all.where(_prose.hasMatch).length * 5 >= all.length * 4;
+  }
+
+  /// Whether this and [next] look like two lines of code, commands, a table
+  /// or a list of files.
+  bool _apart(_Row next) {
+    // The end of a statement, or of a row that says itself that it goes on.
+    if (r';{}\'.contains(text[end - 1])) return true;
+    if (words.contains(' # ')) return true;
+    if (_statement.hasMatch(next.words)) return true;
+    if (_entry.hasMatch(words) && _entry.hasMatch(next.words)) return true;
+    if (_argument.hasMatch(next.words) && words.endsWith(',')) return true;
+    if (_keyword.hasMatch(next.words) && _codeEnd.hasMatch(words)) return true;
+    // Columns.
+    if (words.contains('  ') && next.words.contains('  ')) return true;
+    if (_shell.hasMatch(words) && _shell.hasMatch(next.words) && !_goesOn.hasMatch(words)) return true;
+    for (var x = text.indexOf(_bar); x >= 0; x = text.indexOf(_bar, x + 1)) {
+      if (x < next.end && text[x] == next.text[x]) return true;
+    }
+    return false;
   }
 }
+
+final _bar = RegExp('[|│]');
+
+/// `$ command`, `user@host:~/work$ command`, `(env) [me@host work]$ command`.
+final _prompt = RegExp(r'^\s*(?:(?=\S*[@~/:\[(])\S[^$#%❯➜]{0,60}?)?(?:[$#%❯➜]|^\s*>) \S');
+
+final _prose = RegExp(r"""^["'“‘(]?[\p{L}\p{M}\d]+(?:['’-][\p{L}\p{M}\d]+)*[.,;:!?)"'”’]*$""", unicode: true);
+
+/// `x = 1`, `a.b[0] += 2`, `call(…`, `.call(…`.
+final _statement = RegExp(r'^\.{0,2}(?:[\w.$]+(?:\[[^\]]*\])? (?:[-+*/|&:]?=|=>|->) |(?:[A-Za-z_$][\w$]*\.)*[A-Za-z_$][\w$]*\()');
+
+final _argument = RegExp(r'^\w+=');
+final _keyword = RegExp(r'^(?:(?:return|raise|throw|continue|break|exit|assert|sleep|fi|done|esac|yield)\b|(?:if|while) \[)');
+final _codeEnd = RegExp(r'''[)\]"'\d]$''');
+
+/// `KEY=value` or `key: value`.
+final _entry = RegExp(r'^[\w.-]+(?:=|: )');
+
+final _shell = RegExp(
+  r'^(?:sudo |time |nohup )?(?:awk|bash|cat|cd|chmod|chown|conda|cp|curl|docker|echo|export|find|flutter|gh|git|grep|kill|'
+  r'ln|ls|make|mkdir|module|mv|node|npm|npx|pip3?|pixi|podman|python3?|qsub|rm|rsync|sbatch|scp|sed|sh|source|squeue|ssh|'
+  r'srun|systemctl|tail|tar|tmux|touch|uv|wget|zellij|\./\S+|/\S+) ',
+);
+
+/// A command that needs the next word.
+final _goesOn = RegExp(r'(?:&&|\|\|?|\b(?:sudo|time|nohup|exec|xargs|and|or|the|to|with|a))$');
 
 /// Its first and last columns are the frame of a pane.
 bool _framed(BufferLine line) =>

@@ -1,3 +1,4 @@
-• Copied text has the line breaks of the text, not of the screen: lines that Claude Code broke only to fit the phone are joined again. Paragraphs, lists and separate commands stay apart.
+• Copied text has the line breaks of the text, not of the screen: lines that Claude Code broke only to fit the phone are joined again. Look over a command before you run it.
 • To keep the lines as they are on screen: "Copy with line breaks as shown" in the ⋮ menu.
+• Turning the phone no longer mixes up the rows of a very long session.
 • A rare error with Chinese, Japanese or Korean text when the terminal gets wider is gone.

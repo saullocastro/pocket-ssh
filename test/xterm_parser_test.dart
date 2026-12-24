@@ -107,4 +107,23 @@ void main() {
       }
     }
   });
+
+  test('the scrollback stays in order when the width changes once it is full', () {
+    for (final (from, to) in [(100, 48), (48, 100), (10, 4), (4, 10)]) {
+      final t = Terminal(maxLines: 200)..resize(from, 6);
+      for (var i = 1; i <= 330; i++) {
+        t.write('row $i\r\n');
+      }
+      t.resize(to, 6);
+      t.write('end\r\n');
+      t.resize(from, 6);
+      final text = t.buffer.getText();
+      final numbers = [for (final m in RegExp(r'row ?(\d+)').allMatches(text.replaceAll('\n', ''))) int.parse(m[1]!)];
+      expect(numbers.length, greaterThan(60), reason: '$from -> $to');
+      expect(numbers.last, 330);
+      for (var i = 1; i < numbers.length; i++) {
+        expect(numbers[i], numbers[i - 1] + 1, reason: '$from -> $to');
+      }
+    }
+  });
 }

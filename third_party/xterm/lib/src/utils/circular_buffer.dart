@@ -234,14 +234,12 @@ class IndexAwareCircularBuffer<T extends IndexedItem> {
     for (var i = 0; i < _length; i++) {
       _dropChild(i);
     }
+    // Pocket SSH: before anything is stored, as places count from here.
+    _startIndex = 0;
 
     var copyStart = 0;
     if (replacement.length > maxLength) {
       copyStart = replacement.length - maxLength;
-    }
-
-    for (var i = 0; i < copyStart; i++) {
-      _dropChild(i);
     }
 
     final copyLength = replacement.length - copyStart;
@@ -249,7 +247,6 @@ class IndexAwareCircularBuffer<T extends IndexedItem> {
       _adoptChild(i, replacement[copyStart + i]);
     }
 
-    _startIndex = 0;
     _length = copyLength;
   }
 

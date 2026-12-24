@@ -205,8 +205,80 @@ void main() {
       // The shell itself marks what it broke; this is a row that long.
       expect(copied(rows(columns, '$text\nresult'), from, 0, columns, 2), contains('\n${text.split('\n')[1]}\n'));
     }
+    // Over three rows; and one that just fits, before the next prompt.
+    expect(copied(rows(20, '\x1b[?1049h\x1b[H\$ python3 run_study.\npy --modes 20 --tol\n1e-6\nresult'), 2, 0, 20, 3),
+        'python3 run_study.py --modes 20 --tol 1e-6\nresult');
+    expect(copied(rows(20, '\x1b[?1049h\x1b[H\$ python3 run_study1\n\$ ls'), 2, 0, 20, 1), 'python3 run_study1\n\$ ls');
     final t = rows(20, '\x1b[?1049h\x1b[H────────────────────\nfive');
     expect(copied(t, 0, 0, 20, 1), '────────────────────\nfive');
+  });
+
+  test('code, commands, lists of files and tables keep their rows', () {
+    for (final text in [
+      // git diff --stat, and files one below the other
+      'CHANGELOG.md  |  5 +\nCITATION.cff  |  2 +-\n.../en-US/changelogs/18.txt | 3 +',
+      'lib/services/copied_text.dart\nlib/widgets/touch_terminal.dart\nthird_party/xterm/lib/src/core/reflow.dart',
+      'lib/services/some/more/copied_text.dart\nlib/widgets/touch_terminal.dart',
+      // code
+      'y = compute(x)\nresults.append(normalise(y)[0:number_of])\nself.assertEqual(len(results),expected)\nreturn results',
+      'self._a_long_name_of_groups.append(the_group)\nreturn group',
+      'some_function(first_argument, second_argument,\ntype=int)',
+      'final a = await something.that.is.long.enough;\nreturn a',
+      'value = object_pairs_hook(pairs, of, things)\nvalue += 1',
+      '.where((s) => s.isNotEmpty && s.length > 12)\n.join(x)',
+      // YAML and settings
+      'image: registry.example.org/web:latest\nrestart: unless-stopped',
+      'HOST=example.org\nDATABASE_URL=postgres://db.example.org/things\nTOKEN=abc',
+      'image: registry.example.org/some/web:latest\nrestart: unless-stopped',
+      // commands
+      'sudo systemctl restart nginx\n/usr/local/bin/backup.sh --now',
+      'git add -A && git commit -m "Fix the build"\ngit push origin main',
+      'make install   # goes to /usr/local/bin here\nmake test',
+      'build_it --all --now # goes to /usr/local/bin\nsomething else',
+      'curl -X POST \\\nhttps://api.example.org/v1/items/create',
+      'docker run --rm -it -v /srv/data:/data:ro \\\nimage',
+      // columns
+      'a cell of a table that is wide now | another1\nsomething else that is just as win | more',
+      '-u, --unused            print unused things\n-v, --verbose           print all of them',
+      '| a cell of a table that is wide | another |\n| b                                | more    |',
+    ]) {
+      expect(text.split('\n').every((l) => l.length <= 46), isTrue, reason: text);
+      final wide = '  ${text.replaceAll('\n', '\n  ')}';
+      expect(copied(rows(48, wide), 0, 0, 48, '\n'.allMatches(text).length), text);
+      expect(copied(rows(48, '\x1b[?1049h\x1b[H$wide'), 0, 0, 48, '\n'.allMatches(text).length), text);
+    }
+    // Still one: a command that goes on.
+    expect(copied(rows(48, '  cd /srv/work/of/this/project/and/its/parts &&\n  python3 run.py'), 0, 0, 48, 1),
+        'cd /srv/work/of/this/project/and/its/parts && python3 run.py');
+  });
+
+  test('a long word that did not fit far from the edge, in prose', () {
+    expect(copied(rows(48, "  put the key into the server's\n  ~/.ssh/authorized_keys and go on"), 0, 0, 48, 1),
+        "put the key into the server's ~/.ssh/authorized_keys and go on");
+  });
+
+  test('what programs write from edge to edge in zellij is not joined', () {
+    final rule = '=' * 10;
+    for (final text in [
+      '$rule test session $rule\nplatform linux -- Python',
+      'commit 0123456789012345678901234567890\nAuthor: someone',
+      '-rw-r--r-- 1 me me 1234 May 1 a_file_x\ndrwxr-xr-x 5 me me 96 May 1 b',
+    ]) {
+      for (final spare in [0, 1]) {
+        final columns = text.indexOf('\n') + spare;
+        expect(copied(rows(columns, '\x1b[?1049h\x1b[H$text'), 0, 0, columns, 1), text);
+      }
+    }
+  });
+
+  test("Claude Code's input, which has a hard blank after its mark", () {
+    expect(copied(rows(20, '❯\u00a0one two three four\n  five six'), 2, 0, 20, 1), 'one two three four five six');
+  });
+
+  test('a selection that only touches the margin of a row', () {
+    final t = rows(20, '  one two three four\n  five six');
+    expect(copied(t, 0, 0, 1, 1), 'one two three four');
+    expect(copied(t, 20, 0, 8, 1), 'five s');
   });
 
   test('letters without blanks between words', () {
