@@ -222,7 +222,24 @@ Builds:
       - export PUB_CACHE=$(pwd)/.pub-cache
       - POCKET_SSH_UNSIGNED=1 flutter build apk --release
 
+  - versionName: 1.7.2
+    versionCode: 18
+    commit: v1.7.2
+    output: build/app/outputs/flutter-apk/app-release.apk
+    srclibs:
+      - flutter@3.50.3
+    prebuild:
+      - export PATH="$$flutter$$/bin:$PATH"
+      - export PUB_CACHE=$(pwd)/.pub-cache
+      - flutter config --no-analytics
+      - flutter pub get
+      - python3 tool/setup_platforms.py
+    build:
+      - export PATH="$$flutter$$/bin:$PATH"
+      - export PUB_CACHE=$(pwd)/.pub-cache
+      - POCKET_SSH_UNSIGNED=1 flutter build apk --release
+
 AutoUpdateMode: Version
 UpdateCheckMode: Tags ^v[0-9.]+$
-CurrentVersion: 1.7.1
-CurrentVersionCode: 17
+CurrentVersion: 1.7.2
+CurrentVersionCode: 18

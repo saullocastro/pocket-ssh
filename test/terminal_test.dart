@@ -3355,6 +3355,28 @@ void main() {
     await tester.pumpAndSettle();
     expect(copied.last, 'second');
 
+    // Rows broken for want of room are joined; the menu has them as shown.
+    t.write('\x1b[2J\x1b[3;1H  some words that go on in\x1b[4;1H  the next row');
+    await tester.pump();
+    for (final (what, text) in [
+      ('Copy selection', 'some words that go on in the next row'),
+      ('Copy with line breaks as shown', 'some words that go on in\n  the next row'),
+    ]) {
+      await select(tester, (3, 2), (12, 3));
+      // Something new elsewhere on the screen: the mark stays.
+      t.write('\x1b[15;1Hworking');
+      await tester.pump();
+      await tester.pump();
+      expect(tester.widget<TouchTerminal>(terminal()).controller.selection, isNotNull);
+      await tester.tap(find.byTooltip('More').hitTestable());
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(what));
+      await tester.pumpAndSettle();
+      expect(copied.last, text);
+    }
+    t.write('\x1b[2J\x1b[3;1Hsecond line');
+    await tester.pump();
+
     // And a hardware keyboard, also once the mark is gone.
     await select(tester, (1, 2), (8, 2));
     t.write('\x1b[3;1Hxxxxxx');

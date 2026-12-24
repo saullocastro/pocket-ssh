@@ -2,6 +2,11 @@
 
 Newest first. Each `## X.Y.Z (date)` section becomes the notes of the GitHub Release for `vX.Y.Z`.
 
+## 1.7.2 (2026-12-24)
+
+- **Copied text has the line breaks of the text, not of the screen.** Claude Code breaks its answers into rows that fit the screen, and copying kept those breaks. A row that ended only because the next word had no room is now joined with the next one, also within a list, a command or a long link, and the margin before the rows is left out. Paragraphs, the points of a list and separate commands stay apart. The app tells this from how the rows end and begin, so now and then two rows of code that nearly fill the screen are joined too: *Copy with line breaks as shown* in the ⋮ menu copies the rows just as they are.
+- Making the terminal one column wider no longer fails with some Chinese, Japanese or Korean text, and copying such text leaves no blank where a narrower terminal had broken it.
+
 ## 1.7.1 (2026-12-24)
 
 - **Copying from a session works as you would expect.**

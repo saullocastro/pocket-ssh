@@ -7,7 +7,7 @@ authors:
   - name: "Claude (Anthropic)"
   - family-names: "Castro"
     given-names: "Saullo G. P."
-version: "1.7.1"
+version: "1.7.2"
 date-released: "2026-12-24"
 license: BSD-3-Clause
 repository-code: "https://github.com/saullocastro/pocket-ssh"
