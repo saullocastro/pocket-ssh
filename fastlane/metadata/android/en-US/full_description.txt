@@ -5,7 +5,7 @@
 <p><b>Sessions that survive a phone</b></p>
 <ul>
 <li>A startup command per host, with one-tap presets, so every login lands back in the same session (for example <i>zellij attach --create main</i>).</li>
-<li>Automatic reconnection when the network drops or the app comes back from the background.</li>
+<li>Automatic reconnection when the network drops or the app comes back from the background, also after the phone closed it.</li>
 <li>Keep the screen on while you watch a session, per host.</li>
 <li>Several connections open at once: going back to the host list leaves a session open, and a button switches between them. A session whose program rang the bell is marked.</li>
 </ul>
@@ -13,7 +13,8 @@
 <p><b>Comfortable typing</b></p>
 <ul>
 <li>The on-screen keyboard opens only with its button, never because you tapped or scrolled. A Bluetooth keyboard works too.</li>
-<li>A compose bar: a normal text box with autocorrect and voice dictation. A long message goes in as one paste, followed by Enter.</li>
+<li>A compose bar: a normal text box with autocorrect and voice dictation. A long message goes in as one paste, followed by Enter, and is still there if the phone closes the app before you send it.</li>
+<li>Attach a photo or a file to a message: it is uploaded, and its path put in the text.</li>
 <li>An extra keys row: Esc, Tab, Shift+Tab, sticky Ctrl and Alt, arrows, Home, End, PgUp, PgDn, F1 to F12 and common symbols.</li>
 <li>The phone vibrates on the terminal bell, for example when an agent is waiting for you.</li>
 </ul>
@@ -35,6 +36,7 @@
 <p><b>Made for touch</b></p>
 <ul>
 <li>Swipe through the scrollback, or the scrollback of zellij, tmux and vim, at the speed of your finger; tap to focus a zellij pane.</li>
+<li>Open or copy the web links in the terminal, also those broken over several lines.</li>
 <li>Pinch to zoom the text. For wide output, make the terminal wider than the screen and pan sideways.</li>
 </ul>
 

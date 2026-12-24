@@ -2615,9 +2615,15 @@ void main() {
     expect(sessions.current, isNull);
     await until(tester, () => sessions.all.every((s) => s.status == SessionStatus.connected));
     await closeHome(tester, sessions);
+    storage['pref_open_sessions'] = '{"ids":["gone"],"current":"gone"}';
+    sessions = await home(tester);
+    expect(sessions.isEmpty, isTrue);
+    expect(storage.containsKey('pref_open_sessions'), isFalse, reason: 'not looked for again');
+    await closeHome(tester, sessions);
     storage['pref_open_sessions'] = '[broken';
     sessions = await home(tester);
     expect(sessions.isEmpty, isTrue);
+    expect(tester.takeException(), isNull);
     expect(find.text('Pocket SSH'), findsOneWidget);
     await closeHome(tester, sessions);
   }, skip: python == null);

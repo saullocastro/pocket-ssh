@@ -1,0 +1,1 @@
+1.7.0: attach a photo or a file to a message: it is uploaded, and its path put in the text. A message you are writing, and the open sessions, are still there after the phone closed the app. Links… in the terminal's menu lists the web links, to open or copy. A connection that dies during a file transfer is noticed within about a minute.

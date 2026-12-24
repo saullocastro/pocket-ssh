@@ -68,12 +68,8 @@ class Store {
 
   /// The hosts whose sessions are open, in order, and the one on screen.
   static Future<({List<String> ids, String? current})> openSessions() async {
-    try {
-      final j = jsonDecode(await pref('open_sessions') ?? '{}') as Map<String, dynamic>;
-      return (ids: ((j['ids'] as List?) ?? const []).cast<String>().toList(), current: j['current'] as String?);
-    } catch (_) {
-      return (ids: const <String>[], current: null);
-    }
+    final j = jsonDecode(await pref('open_sessions') ?? '{}') as Map<String, dynamic>;
+    return (ids: ((j['ids'] as List?) ?? const []).cast<String>().toList(), current: j['current'] as String?);
   }
 
   static Future<void> setOpenSessions(List<String> ids, String? current) =>

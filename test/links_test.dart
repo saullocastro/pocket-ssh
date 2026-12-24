@@ -52,6 +52,11 @@ void main() {
     expect(linksIn(t.buffer), ['https://example.org/abc']);
   });
 
+  test('the rows of a broken link all end in the same column', () {
+    final t = screen(30, 10, '\x1b[?1049hhttps://example.org/abcdefghij\r\n${'k' * 28}\r\nword\r\n');
+    expect(linksIn(t.buffer).first, 'https://example.org/abcdefghij${'k' * 28}');
+  });
+
   test('two links below each other stay two', () {
     final t = screen(24, 10, '\x1b[?1049hhttps://example.org/abcd\r\nhttps://example.org/efgh\r\n');
     expect(linksIn(t.buffer), ['https://example.org/efgh', 'https://example.org/abcd']);
@@ -62,6 +67,7 @@ void main() {
       ..add(['', 'https://a.example/1;2'.split(';').first, '2'])
       ..add(['id=1', 'javascript:alert(1)'])
       ..add(['', 'file:///etc/passwd'])
+      ..add(['', 'ftp://a.example/1'])
       ..add(['', ''])
       ..add(['', 'https://b.example/'])
       ..add(['', 'https://a.example/1', '2']);
