@@ -1,6 +1,6 @@
-# xterm.dart, with six changes
+# xterm.dart, with nine changes
 
-This is [xterm.dart](https://github.com/TerminalStudio/xterm.dart) 4.0.0 at upstream commit `d35ba2cc72d0b89b0fd19af69d57df2c02f26a16` (MIT licence, see [LICENSE](LICENSE)): its `lib/` folder, unchanged except for the six changes below, each marked with a `Pocket SSH:` comment. Pocket SSH uses it through a path dependency in `pubspec.yaml`.
+This is [xterm.dart](https://github.com/TerminalStudio/xterm.dart) 4.0.0 at upstream commit `d35ba2cc72d0b89b0fd19af69d57df2c02f26a16` (MIT licence, see [LICENSE](LICENSE)): its `lib/` folder, unchanged except for the nine changes below, each marked with a `Pocket SSH:` comment. Pocket SSH uses it through a path dependency in `pubspec.yaml`.
 
 ## The changes
 
@@ -15,5 +15,11 @@ This is [xterm.dart](https://github.com/TerminalStudio/xterm.dart) 4.0.0 at upst
 `lib/src/ui/custom_text_edit.dart` and `lib/src/terminal_view.dart`: with the new `suggestions`, the phone's keyboard may suggest and complete words. Upstream asks for an e-mail field without suggestions, and holds back a word that is being composed until it ends, during which other keys don't work. With `suggestions`, the text the keyboard keeps is followed instead: each change of it is sent at once, as backspaces and letters, so a word that is picked replaces the one begun. The caller says with `forgetTyped` when something else changed the line (another key, a paste, a new connection), as the keyboard must not reach back beyond that. Also, whatever `suggestions` is: an iPhone doesn't turn `--` and `"` into dashes and curly quotes, and a keyboard that is opened again starts with an empty text.
 
 `lib/src/ui/render.dart`: a long press dragged on selects whole words, but upstream ignored a drag that started on a blank and any move that ended on one, so a selection couldn't be drawn to the end of a short row. Such a drag now selects from or up to that blank.
+
+`lib/src/core/reflow.dart`: making the terminal one column wider could throw when wide letters (Chinese, Japanese, Korean) were broken over rows, as a full row was asked for the letter before its start.
+
+`lib/src/utils/circular_buffer.dart`: changing the width once the scrollback was full stored its rows from the wrong place, so they came out in another order, or with holes that made the next change fail. And after the scrollback was cleared (`clear` in a shell), the rows left had wrong places, so that selecting text marked and copied other rows.
+
+`lib/src/core/buffer/buffer.dart` and `circular_buffer.dart`: rows that a program scrolled within the screen (tmux, less, vim) were for a moment in two places, and then taken for gone, so that nothing in them could be selected.
 
 To see every change against upstream, compare this folder with that commit's `lib/`: `git diff --no-index <upstream>/lib third_party/xterm/lib`.

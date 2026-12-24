@@ -91,4 +91,84 @@ void main() {
       expect(t.buffer.lines[1].getForeground(0), CellColor.named | NamedColor.red);
     }
   });
+
+  test('wide letters are broken anew for any width', () {
+    for (var from = 4; from < 40; from++) {
+      for (var to = 4; to < 40; to++) {
+        final t = Terminal(maxLines: 1000)..resize(from, 6)..write('a${'図表' * 30}\r\nnext');
+        expect(() => t.resize(to, 6), returnsNormally, reason: '$from -> $to');
+        var letters = 0;
+        for (var y = 0; y < t.buffer.lines.length; y++) {
+          for (var x = 0; x < to; x++) {
+            if (t.buffer.lines[y].getWidth(x) == 2) letters++;
+          }
+        }
+        expect(letters, 60, reason: '$from -> $to');
+      }
+    }
+  });
+
+  test('the scrollback stays in order when the width changes once it is full', () {
+    for (final (from, to) in [(100, 48), (48, 100), (10, 4), (4, 10)]) {
+      final t = Terminal(maxLines: 200)..resize(from, 6);
+      for (var i = 1; i <= 330; i++) {
+        t.write('row $i\r\n');
+      }
+      t.resize(to, 6);
+      t.write('end\r\n');
+      t.resize(from, 6);
+      final text = t.buffer.getText();
+      final numbers = [for (final m in RegExp(r'row ?(\d+)').allMatches(text.replaceAll('\n', ''))) int.parse(m[1]!)];
+      expect(numbers.length, greaterThan(60), reason: '$from -> $to');
+      expect(numbers.last, 330);
+      for (var i = 1; i < numbers.length; i++) {
+        expect(numbers[i], numbers[i - 1] + 1, reason: '$from -> $to');
+      }
+    }
+  });
+
+  test('rows know their places after the scrollback was cleared', () {
+    for (final lines in [25, 400]) {
+      final t = Terminal(maxLines: 200)..resize(48, 10);
+      for (var i = 0; i < lines; i++) {
+        t.write('old $i\r\n');
+      }
+      final gone = t.buffer.createAnchor(0, 0);
+      t.write('\x1b[H\x1b[2J\x1b[3J'); // what `clear` sends
+      expect(gone.attached, isFalse);
+      for (var i = 0; i < 300; i++) {
+        t.write('new $i\r\n');
+        for (var y = 0; y < t.buffer.lines.length; y++) {
+          expect(t.buffer.lines[y].index, y, reason: '$lines rows, then $i');
+        }
+      }
+    }
+  });
+
+  test('rows that a program scrolls within the screen keep their places', () {
+    for (final start in ['\x1b[?1049h', '', '\x1b[?1049h\x1b[3;7r', '\x1b[3;7r']) {
+      for (final (scroll, by) in [
+        ('\x1b[10;1H\n', 0), ('\x1b[7;1H\n', 0), ('\x1b[2S', 2), ('\x1b[2T', -2), ('\x1b[1;1H\x1bM', 0), ('\x1b[3;1H\x1bM', 0), //
+        ('\x1b[4;1H\x1b[2M', 0), ('\x1b[4;1H\x1b[2L', 0), ('\x1b[4;1H\x1b[20M', 0), ('\x1b[20S', 0),
+      ]) {
+        final t = Terminal(maxLines: 100)..resize(20, 10)..write(start);
+        for (var y = 1; y <= 10; y++) {
+          t.write('\x1b[$y;1Hrow $y');
+        }
+        final b = t.buffer;
+        final anchor = b.createAnchor(0, 4); // row 5
+        for (var n = 0; n < 3; n++) {
+          t.write(scroll);
+          for (var y = 0; y < b.lines.length; y++) {
+            expect(b.lines[y].attached, isTrue, reason: '$start$scroll: row $y'.replaceAll('\x1b', 'ESC'));
+            expect(b.lines[y].index, y);
+          }
+          // Row 5 is where its anchor says, or gone.
+          final at = [for (var y = 0; y < b.lines.length; y++) if (b.lines[y].getText().trim() == 'row 5') y];
+          expect(anchor.attached ? [anchor.offset.y] : <int>[], at, reason: '$start$scroll'.replaceAll('\x1b', 'ESC'));
+          if (n == 0 && by != 0) expect(at, [4 - by]);
+        }
+      }
+    }
+  });
 }

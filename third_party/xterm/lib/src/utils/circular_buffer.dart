@@ -220,10 +220,14 @@ class IndexAwareCircularBuffer<T extends IndexedItem> {
   /// Removes [count] elements starting at [index], shifting all elements after
   /// [index] to the left.
   ///
-  /// This method is cheap since it does not actually modify the list, but
-  /// instead just adjusts the start index and length.
+  /// This method is cheap since it does not move the elements that stay.
   void trimStart(int count) {
     if (count > _length) count = _length;
+    // Pocket SSH: the others have to know their new places.
+    for (var i = 0; i < count; i++) {
+      _dropChild(i);
+    }
+    _absoluteStartIndex += count;
     _startIndex += count;
     _startIndex %= _array.length;
     _length -= count;
@@ -234,14 +238,12 @@ class IndexAwareCircularBuffer<T extends IndexedItem> {
     for (var i = 0; i < _length; i++) {
       _dropChild(i);
     }
+    // Pocket SSH: before anything is stored, as places count from here.
+    _startIndex = 0;
 
     var copyStart = 0;
     if (replacement.length > maxLength) {
       copyStart = replacement.length - maxLength;
-    }
-
-    for (var i = 0; i < copyStart; i++) {
-      _dropChild(i);
     }
 
     final copyLength = replacement.length - copyStart;
@@ -249,7 +251,6 @@ class IndexAwareCircularBuffer<T extends IndexedItem> {
       _adoptChild(i, replacement[copyStart + i]);
     }
 
-    _startIndex = 0;
     _length = copyLength;
   }
 
@@ -259,6 +260,14 @@ class IndexAwareCircularBuffer<T extends IndexedItem> {
     final result = _getChild(index);
     _adoptChild(index, value);
     return result!;
+  }
+
+  /// Pocket SSH: moves the element at [from] to [to], in place of the one there.
+  /// Something else has to be stored at [from] next.
+  void move(int from, int to) {
+    RangeError.checkValueInInterval(from, 0, _length - 1, 'from');
+    RangeError.checkValueInInterval(to, 0, _length - 1, 'to');
+    if (from != to) _moveChild(from, to);
   }
 
   /// Whether adding another element would cause the first element to be

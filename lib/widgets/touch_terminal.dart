@@ -375,6 +375,10 @@ class TouchTerminalState extends State<TouchTerminal> {
   /// in its place, or move it, before it is copied.
   String? get selected => _selected;
   String? _selected;
+
+  /// The same, with the rows as they were on screen.
+  String? get selectedAsShown => _asShown;
+  String? _asShown;
   bool _marked = false;
   bool _unmarking = false;
 
@@ -391,6 +395,7 @@ class TouchTerminalState extends State<TouchTerminal> {
     final text = textOf(widget.terminal.buffer, range);
     setState(() {
       _selected = text.trim().isEmpty ? null : text;
+      _asShown = _selected == null ? null : textOf(widget.terminal.buffer, range, asShown: true);
       _placeCopyBar();
     });
     _uncoverCopyBar(); // a double tap selects after the finger is up
@@ -407,7 +412,7 @@ class TouchTerminalState extends State<TouchTerminal> {
   void _onDrawn() {
     if (_selected == null || !_marked || _pointers.isNotEmpty) return;
     final range = widget.controller.selection;
-    if (range != null && textOf(widget.terminal.buffer, range) == _selected) return;
+    if (range != null && textOf(widget.terminal.buffer, range, asShown: true) == _asShown) return;
     _marked = false;
     _unmarking = true;
     widget.controller.clearSelection();
