@@ -248,6 +248,8 @@ void main() {
     final long = 'word ' * 90;
     keyboard(t, '  ${long.trimRight()}', from: 2);
     expect(told(t)['text'], '  ');
+    keyboard(t, '  ${long.trimRight()}');
+    expect(t.testTextInput.log.where((c) => c.method == 'TextInput.setEditingState'), hasLength(1), reason: 'not in a word');
     keyboard(t, '  $long');
     expect(told(t)['text'], '  ');
     expect(t.testTextInput.log.where((c) => c.method == 'TextInput.setEditingState'), hasLength(2));

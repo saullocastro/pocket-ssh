@@ -105,6 +105,7 @@ def tap(at):
 def main():
     adb("install", "-r", APK)
     adb("logcat", "-c")
+    adb("shell", "settings put secure show_ime_with_hard_keyboard 1")
     adb("shell", "am start -W -n %s/.MainActivity" % APP)
     for _ in range(60):
         if "mInputShown=true" in adb("shell", "dumpsys input_method"):

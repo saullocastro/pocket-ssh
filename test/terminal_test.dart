@@ -1844,6 +1844,25 @@ void main() {
     await close(tester);
   }, skip: python == null);
 
+  testWidgets('a new connection starts with no word begun before the drop', (tester) async {
+    final p = await proxy(tester);
+    final sessions = await home(tester);
+    final s = await throughProxy(tester, sessions, p.port);
+    await tester.tap(find.byTooltip('Show keyboard').hitTestable());
+    await tester.pumpAndSettle();
+    tester.testTextInput.enterText('  hel');
+    await settle(tester, rounds: 2);
+    String keyboardText() => (tester.testTextInput.log.lastWhere((c) => c.method == 'TextInput.setEditingState').arguments as Map)['text'] as String;
+    tester.testTextInput.log.removeWhere((c) => c.method == 'TextInput.setEditingState');
+    p.drop();
+    await overTime(tester, () => s.status == SessionStatus.reconnecting);
+    await overTime(tester, () => s.status == SessionStatus.connected);
+    expect(s.status, SessionStatus.connected);
+    expect(find.byTooltip('Hide keyboard').hitTestable(), findsOneWidget, reason: 'the keyboard stayed open');
+    expect(keyboardText(), '  ', reason: 'the new shell never got "hel"');
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
   testWidgets('no suggestions while a password is asked for', (tester) async {
     Map<dynamic, dynamic> config() =>
         (tester.testTextInput.log.lastWhere((c) => c.method == 'TextInput.setClient').arguments as List)[1] as Map;

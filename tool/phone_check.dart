@@ -1,6 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
 
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:pocket_ssh/widgets/touch_terminal.dart';
 import 'package:xterm/xterm.dart';
@@ -32,10 +32,11 @@ class _CheckState extends State<_Check> {
       _terminal.write(data.replaceAll('\x7f', '\b \b').replaceAll('\r', '\r\n> '));
     };
     _terminal.write('> ');
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    // Android ignores it until the window has the focus, so until it is there.
+    Timer.periodic(const Duration(seconds: 2), (timer) {
+      if (!mounted || View.of(context).viewInsets.bottom > 0) return timer.cancel();
+      _view.currentState?.closeKeyboard();
       _view.currentState?.requestKeyboard();
-      SystemChannels.textInput.invokeMethod<void>('TextInput.show');
-      debugPrint('PHONE READY');
     });
   }
 
