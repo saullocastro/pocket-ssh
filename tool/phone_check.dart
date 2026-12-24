@@ -32,12 +32,12 @@ class _CheckState extends State<_Check> {
       debugPrint('PHONE SENT ${jsonEncode(data)}');
       _terminal.write(data.replaceAll('\x7f', '\b \b').replaceAll('\r', '\r\n> '));
     };
-    void told() => debugPrint('PHONE KEYBOARD ${SoftKeyboard.visible.value}');
+    void told() => debugPrint('PHONE KEYBOARD ${SoftKeyboard.visible.value} ${View.of(context).viewInsets.bottom}');
     SoftKeyboard.visible.addListener(told);
     _terminal.write('> ');
     // Android ignores it until the window has the focus, so until it is there.
     Timer.periodic(const Duration(seconds: 2), (timer) {
-      if (!mounted || View.of(context).viewInsets.bottom > 0) return timer.cancel();
+      if (!mounted || SoftKeyboard.visible.value) return timer.cancel();
       _view.currentState?.closeKeyboard();
       _view.currentState?.requestKeyboard();
     });

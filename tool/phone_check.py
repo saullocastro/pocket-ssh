@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Types on the real keyboard of a running Android emulator.
 
+    python3 tool/phone_check.py --add-keyboard   (before the build)
     python3 tool/phone_check.py APK SHOTS_DIR
 
 APK is a release build of tool/phone_check.dart. The app's tests imitate a
 keyboard; this shows that a real one offers words in the terminal, and that
-what goes to the server is what it shows.
+what goes to the server is what it shows. And that the app hears of a keyboard
+that floats, with one of its own.
 """
 import base64
 import io
@@ -102,28 +104,76 @@ def tap(at):
     time.sleep(0.4)
 
 
-def visible():
-    """Whether there is a keyboard, as the app was told."""
-    return (re.findall(r"PHONE KEYBOARD (\w+)", adb("logcat", "-d", "-v", "raw", "-s", "flutter")) or ["never"])[-1]
+def told():
+    """Whether there is a keyboard, and the room it takes, as the app was told."""
+    return (re.findall(r"PHONE KEYBOARD (\w+ \S+)", adb("logcat", "-d", "-v", "raw", "-s", "flutter")) or ["never"])[-1]
 
 
-def float_it():
-    """A keyboard that floats takes no room; the app must know that it closes."""
-    expect("the keyboard is there", visible, "true")
-    for wanted in ("open features menu|.*features.*|.*more.*", "floating.*"):
-        seen = nodes()
-        at = next(((x, y) for name, x, y in seen if re.fullmatch(wanted, name, re.I)), None)
-        if not at:
-            fail("no %r on the keyboard: %s" % (wanted, seen))
-        tap(at)
-        time.sleep(2)
-        shot("5-" + wanted[:8].strip(".*"))
-    room = adb("shell", "dumpsys window InsetsStateController | grep -i -m3 'type=ime'", check=False)
-    print("floating:", room)
-    expect("it floats and is there", visible, "true")
-    adb("shell", "input keyevent BACK")
-    expect("it floats and closes", visible, "false")
-    shot("6-closed")
+# A keyboard that floats, as Gboard does on a phone held sideways: a window
+# like any keyboard's, that says it takes no room. Its key hides it.
+KEYBOARD = """package io.github.saullocastro.pocket_ssh
+
+import android.inputmethodservice.InputMethodService
+import android.widget.Button
+
+class FloatingKeyboard : InputMethodService() {
+    override fun onCreateInputView() = Button(this).apply {
+        text = "hide me"
+        setOnClickListener { requestHideSelf(0) }
+    }
+
+    override fun onEvaluateFullscreenMode() = false
+
+    override fun onComputeInsets(outInsets: Insets) {
+        super.onComputeInsets(outInsets)
+        val height = window.window!!.decorView.height
+        outInsets.contentTopInsets = height
+        outInsets.visibleTopInsets = height
+        outInsets.touchableInsets = Insets.TOUCHABLE_INSETS_FRAME
+    }
+}
+"""
+
+
+def add_keyboard():
+    """Puts it into the app of this check, before that is built."""
+    main = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../android/app/src/main")
+    with open(main + "/kotlin/io/github/saullocastro/pocket_ssh/FloatingKeyboard.kt", "w") as f:
+        f.write(KEYBOARD)
+    os.makedirs(main + "/res/xml", exist_ok=True)
+    with open(main + "/res/xml/keyboard.xml", "w") as f:
+        f.write('<input-method xmlns:android="http://schemas.android.com/apk/res/android"/>')
+    with open(main + "/AndroidManifest.xml") as f:
+        text = f.read()
+    with open(main + "/AndroidManifest.xml", "w") as f:
+        f.write(text.replace("</application>", """
+        <service android:name=".FloatingKeyboard" android:process=":keyboard" android:exported="true"
+            android:permission="android.permission.BIND_INPUT_METHOD">
+            <intent-filter><action android:name="android.view.InputMethod"/></intent-filter>
+            <meta-data android:name="android.view.im" android:resource="@xml/keyboard"/>
+        </service>
+    </application>""", 1))
+
+
+def floating():
+    """The app must know that it closes, though that frees no room."""
+    for do in ("enable", "set"):
+        print(adb("shell", "ime %s %s/.FloatingKeyboard" % (do, APP)))
+    adb("shell", "am force-stop " + APP)
+    adb("logcat", "-c")
+    adb("shell", "am start -W -n %s/.MainActivity" % APP)
+    expect("a keyboard that floats is there", told, "true 0.0")
+    time.sleep(3)
+    shot("5-floating")
+    adb("shell", "uiautomator dump --windows /sdcard/w.xml", check=False)
+    key = re.search(r'text="hide me"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', adb("shell", "cat /sdcard/w.xml"), re.I)
+    if not key:
+        fail("its key is not on the screen")
+    l, t, r, b = map(int, key.groups())
+    tap(((l + r) // 2, (t + b) // 2))
+    expect("and hides itself", told, "false 0.0")
+    time.sleep(2)
+    shot("6-hidden")
 
 
 def main():
@@ -190,13 +240,15 @@ def main():
     time.sleep(2)
     print("swiped: %r (sent %r)" % (line(), sent()))
     shot("4-swiped")
-    float_it()
+    floating()
     if APP in adb("logcat", "-d", "-b", "crash"):
         fail("it crashed")
     print("All is well.")
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--add-keyboard"]:
+        sys.exit(add_keyboard())
     APK, SHOTS = sys.argv[1:]
     os.makedirs(SHOTS, exist_ok=True)
     main()

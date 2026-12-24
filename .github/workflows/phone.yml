@@ -47,6 +47,7 @@ jobs:
       - name: Build
         run: |
           flutter pub get
+          python3 tool/phone_check.py --add-keyboard
           flutter build apk --release --target-platform android-x64 -t tool/phone_check.dart
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install --quiet pillow
