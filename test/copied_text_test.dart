@@ -198,6 +198,10 @@ void main() {
       r'$ time python3 run_study.py' '\n--modes 20',
       r'$ python3 run_study.py' '\n --modes 20',
       '❯ python3 run_study.\npy --modes 20',
+      '➜  work git:(main) python3 run_study.\npy --modes 20',
+      'bash-5.2\$ python3 run_study.\npy --modes 20',
+      'me@host ~/work> python3 run_study.\npy --modes 20',
+      '(.venv) me@host:~/work\$ python3 run_study.\npy --modes 20',
     ]) {
       final columns = text.contains('time') ? 28 : text.indexOf('\n');
       final from = text.indexOf('python3');
@@ -235,6 +239,10 @@ void main() {
       'git add -A && git commit -m "Fix the build"\ngit push origin main',
       'make install   # goes to /usr/local/bin here\nmake test',
       'build_it --all --now # goes to /usr/local/bin\nsomething else',
+      'sudo apt-get update && sudo apt-get upgrade\nsudo apt-get install python3-venv',
+      'cd /srv/work/project/analysis/2026/cylinder\npytest -x',
+      'poetry run some_tool --with an_argument -x\npoetry build',
+      'for f in *.csv; do run_it "\$f" out/of/there\ndone',
       'curl -X POST \\\nhttps://api.example.org/v1/items/create',
       'docker run --rm -it -v /srv/data:/data:ro \\\nimage',
       // columns
@@ -255,6 +263,18 @@ void main() {
   test('a long word that did not fit far from the edge, in prose', () {
     expect(copied(rows(48, "  put the key into the server's\n  ~/.ssh/authorized_keys and go on"), 0, 0, 48, 1),
         "put the key into the server's ~/.ssh/authorized_keys and go on");
+  });
+
+  test('a command with a link or an option that did not fit', () {
+    expect(copied(rows(48, '  git clone\n  https://github.com/saullocastro/pocket-ssh.git\n  cd pocket-ssh'), 0, 0, 48, 2),
+        'git clone https://github.com/saullocastro/pocket-ssh.git\ncd pocket-ssh');
+    expect(copied(rows(48, '  npm install some-driver\n  --some_long_option_version=1.2.3'), 0, 0, 48, 1),
+        'npm install some-driver --some_long_option_version=1.2.3');
+  });
+
+  test('the name of a function in prose', () {
+    expect(copied(rows(30, '  the text of that comes from\n  textOf() and is joined'), 0, 0, 30, 1),
+        'the text of that comes from textOf() and is joined');
   });
 
   test('what programs write from edge to edge in zellij is not joined', () {

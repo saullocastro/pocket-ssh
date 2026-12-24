@@ -18,6 +18,6 @@ This is [xterm.dart](https://github.com/TerminalStudio/xterm.dart) 4.0.0 at upst
 
 `lib/src/core/reflow.dart`: making the terminal one column wider could throw when wide letters (Chinese, Japanese, Korean) were broken over rows, as a full row was asked for the letter before its start.
 
-`lib/src/utils/circular_buffer.dart`: changing the width once the scrollback was full stored its rows from the wrong place, so they came out in another order, or with holes that made the next change fail.
+`lib/src/utils/circular_buffer.dart`: changing the width once the scrollback was full stored its rows from the wrong place, so they came out in another order, or with holes that made the next change fail. And after the scrollback was cleared (`clear` in a shell), the rows left had wrong places, so that selecting text marked and copied other rows.
 
 To see every change against upstream, compare this folder with that commit's `lib/`: `git diff --no-index <upstream>/lib third_party/xterm/lib`.

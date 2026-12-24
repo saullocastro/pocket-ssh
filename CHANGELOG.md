@@ -6,6 +6,7 @@ Newest first. Each `## X.Y.Z (date)` section becomes the notes of the GitHub Rel
 
 - **Copied text has the line breaks of the text, not of the screen.** Claude Code breaks its answers into rows that fit the screen, and copying kept those breaks. A row that seems to have ended only because the next word had no room is now joined with the next one, also within a list, a command or a long link, and the margin before the rows is left out. Paragraphs, the points of a list, code, tables, lists of files and commands one below the other are meant to stay apart. The screen doesn't say why a row ended, so the app goes by how the rows end and begin, and is now and then wrong: look over a command before you run it. *Copy with line breaks as shown* in the ⋮ menu copies the rows just as they are.
 - **Changing the terminal's width no longer mixes up a full scrollback.** Outside zellij and tmux, once a session had more than 10,000 rows, turning the phone or changing the width could put the rows in another order, or make the next change fail.
+- **After `clear` in a shell outside zellij and tmux, selecting text copies that text.** It could mark and copy other rows, or nothing.
 - Making the terminal one column wider no longer fails with some Chinese, Japanese or Korean text, and copying such text leaves no blank where a narrower terminal had broken it.
 
 ## 1.7.1 (2026-12-24)

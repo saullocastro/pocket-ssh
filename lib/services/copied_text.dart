@@ -151,16 +151,20 @@ class _Row {
     final broken = full && lastWord + first > width - next.indent && !''')"';,'''.contains(text[end - 1]);
     if (!long && !broken) {
       // Far from the edge, only a long word in prose is a reason to break.
-      if (width - end > width ~/ 4 && !_isProse && !_prose.hasMatch(next.firstWord)) return null;
+      // So is a command's option.
+      if (width - end > width ~/ 4 && !_isProse && !(_shell.hasMatch(words) && _option.hasMatch(next.words))) {
+        return null;
+      }
       if (!words.contains(' ') && !next.words.contains(' ')) return null;
     }
     if (_apart(next)) return null;
+    if (broken && _shell.hasMatch(next.words)) return null;
     return broken ? '' : ' ';
   }
 
   bool get _isProse {
     final all = words.split(' ');
-    return all.length > 2 && !_shell.hasMatch(words) && all.where(_prose.hasMatch).length * 5 >= all.length * 4;
+    return all.length > (words.contains(_half) ? 1 : 2) && !_shell.hasMatch(words) && all.where(_prose.hasMatch).length * 5 >= all.length * 4;
   }
 
   /// Whether this and [next] look like two lines of code, commands, a table
@@ -169,7 +173,8 @@ class _Row {
     // The end of a statement, or of a row that says itself that it goes on.
     if (r';{}\'.contains(text[end - 1])) return true;
     if (words.contains(' # ')) return true;
-    if (_statement.hasMatch(next.words)) return true;
+    if (!_isProse && (_statement.hasMatch(next.words) || next.firstWord == words.split(' ').first)) return true;
+    if (words.contains(';') && _closing.hasMatch(next.words)) return true;
     if (_entry.hasMatch(words) && _entry.hasMatch(next.words)) return true;
     if (_argument.hasMatch(next.words) && words.endsWith(',')) return true;
     if (_keyword.hasMatch(next.words) && _codeEnd.hasMatch(words)) return true;
@@ -186,13 +191,17 @@ class _Row {
 final _bar = RegExp('[|│]');
 
 /// `$ command`, `user@host:~/work$ command`, `(env) [me@host work]$ command`.
-final _prompt = RegExp(r'^\s*(?:(?=\S*[@~/:\[(])\S[^$#%❯➜]{0,60}?)?(?:[$#%❯➜]|^\s*>) \S');
+final _prompt = RegExp(
+  r'^\s*(?:(?:(?=\S*[@~/:\[(])\S[^$#%❯➜]{0,60}?|\w{2,4}-[\d.]+)?[$#%❯➜]|>|\S+@\S+ \S+>) +\S',
+);
 
-final _prose = RegExp(r"""^["'“‘(]?[\p{L}\p{M}\d]+(?:['’-][\p{L}\p{M}\d]+)*[.,;:!?)"'”’]*$""", unicode: true);
+final _prose = RegExp(r"""^["'“‘(]?[\p{L}\p{M}\d\u200b]+(?:['’-][\p{L}\p{M}\d\u200b]+)*[.,;:!?)"'”’]*$""", unicode: true);
 
 /// `x = 1`, `a.b[0] += 2`, `call(…`, `.call(…`.
 final _statement = RegExp(r'^\.{0,2}(?:[\w.$]+(?:\[[^\]]*\])? (?:[-+*/|&:]?=|=>|->) |(?:[A-Za-z_$][\w$]*\.)*[A-Za-z_$][\w$]*\()');
 
+final _option = RegExp(r'^--?[A-Za-z]');
+final _closing = RegExp(r'^(?:done|fi|esac)(?:$|[ ;|])');
 final _argument = RegExp(r'^\w+=');
 final _keyword = RegExp(r'^(?:(?:return|raise|throw|continue|break|exit|assert|sleep|fi|done|esac|yield)\b|(?:if|while) \[)');
 final _codeEnd = RegExp(r'''[)\]"'\d]$''');
@@ -201,9 +210,9 @@ final _codeEnd = RegExp(r'''[)\]"'\d]$''');
 final _entry = RegExp(r'^[\w.-]+(?:=|: )');
 
 final _shell = RegExp(
-  r'^(?:sudo |time |nohup )?(?:awk|bash|cat|cd|chmod|chown|conda|cp|curl|docker|echo|export|find|flutter|gh|git|grep|kill|'
-  r'ln|ls|make|mkdir|module|mv|node|npm|npx|pip3?|pixi|podman|python3?|qsub|rm|rsync|sbatch|scp|sed|sh|source|squeue|ssh|'
-  r'srun|systemctl|tail|tar|tmux|touch|uv|wget|zellij|\./\S+|/\S+) ',
+  r'^(?:sudo |time |nohup )?(?:apt|apt-get|awk|bash|brew|cargo|cat|cd|chmod|chown|cmake|conda|cp|curl|docker|echo|export|find|flutter|gh|git|grep|kill|'
+  r'kubectl|ln|ls|make|mkdir|module|mv|node|npm|npx|pip3?|pixi|podman|pytest|python3?|qsub|rm|rsync|sbatch|scp|sed|sh|source|squeue|ssh|'
+  r'srun|systemctl|tail|tar|tmux|touch|uv|wget|zellij|\./\S+|/\S+)(?: |$)',
 );
 
 /// A command that needs the next word.

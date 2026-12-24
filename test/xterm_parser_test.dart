@@ -126,4 +126,22 @@ void main() {
       }
     }
   });
+
+  test('rows know their places after the scrollback was cleared', () {
+    for (final lines in [25, 400]) {
+      final t = Terminal(maxLines: 200)..resize(48, 10);
+      for (var i = 0; i < lines; i++) {
+        t.write('old $i\r\n');
+      }
+      final gone = t.buffer.createAnchor(0, 0);
+      t.write('\x1b[H\x1b[2J\x1b[3J'); // what `clear` sends
+      expect(gone.attached, isFalse);
+      for (var i = 0; i < 300; i++) {
+        t.write('new $i\r\n');
+        for (var y = 0; y < t.buffer.lines.length; y++) {
+          expect(t.buffer.lines[y].index, y, reason: '$lines rows, then $i');
+        }
+      }
+    }
+  });
 }
