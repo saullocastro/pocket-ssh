@@ -159,6 +159,9 @@ def add_keyboard():
 
 def floating():
     """The app must know that it closes, though that frees no room."""
+    # With gestures, Android adds room for the buttons below a keyboard.
+    adb("shell", "cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.threebutton")
+    time.sleep(5)
     adb("shell", "am force-stop " + APP)  # and its keyboard, so that first
     for do in ("enable", "set"):
         print(adb("shell", "ime %s %s/.FloatingKeyboard" % (do, APP)))
@@ -169,7 +172,7 @@ def floating():
     used = adb("shell", "settings get secure default_input_method")
     if not used.endswith(".FloatingKeyboard"):
         fail("another keyboard is used: " + used)
-    print("it takes", told().split()[1], "of room")  # Android may add its navigation bar
+    print("it takes", told().split()[1], "of room")
     shot("5-floating")
     adb("shell", "uiautomator dump --windows /sdcard/w.xml", check=False)
     key = re.search(r'text="hide me"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', adb("shell", "cat /sdcard/w.xml"), re.I)

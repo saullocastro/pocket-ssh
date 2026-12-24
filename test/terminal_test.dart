@@ -1893,17 +1893,25 @@ void main() {
     await settle(tester);
     expect(sent('shell'), 'cd ind\tsrc \x03ls\rl');
 
-    // Alt waits for a key, and is not for a word that takes one's place.
-    await later();
-    keyboard('  l helo', from: 4);
-    await tester.tap(find.text('Alt'));
-    await tester.pump();
-    tester.testTextInput.log.clear();
-    keyboard('  l hello ');
-    expect(tester.testTextInput.log, isEmpty, reason: 'the words are still those on the line');
-    keyboard('  l hello b', from: 10);
-    await settle(tester);
-    expect(sent('shell'), 'cd ind\tsrc \x03ls\rl helo\x7flo \x1bb');
+    // Alt or Ctrl after a word: the keyboard starts anew, with no space to
+    // add. They wait for a key: a whole word is none.
+    for (final (key, code) in [('Alt', '\x1bb'), ('Ctrl', '\x02')]) {
+      await later();
+      keyboard('  hello');
+      await settle(tester);
+      final before = sent('shell');
+      expect(before, endsWith('hello'));
+      await tester.tap(find.text(key));
+      await tester.pump();
+      expect((tester.testTextInput.log.lastWhere((c) => c.method == 'TextInput.setEditingState').arguments as Map)['text'], '  ');
+      await later();
+      tester.testTextInput.log.clear();
+      keyboard('  please ');
+      expect(tester.testTextInput.log, isEmpty, reason: 'the word is still the one on the line');
+      keyboard('  please b', from: 9);
+      await settle(tester);
+      expect(sent('shell'), '${before}please $code');
+    }
 
     // Turned off in the menu, and it stays off.
     await tester.tap(find.byTooltip('More'));
@@ -1974,7 +1982,24 @@ void main() {
     t.write('*');
     await tester.pumpAndSettle();
     expect(config()['enableSuggestions'], isFalse, reason: 'nor from its second letter on');
+    // Half of what zellij draws, and then the rest.
+    int attached() => tester.testTextInput.log.where((c) => c.method == 'TextInput.setClient').length;
+    final before = attached();
+    for (var i = 0; i < 3; i++) {
+      t.write('\x1b7\x1b[1;1Hstatus');
+      await tester.pump(const Duration(milliseconds: 300));
+      t.write('\x1b8');
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(attached(), before);
     t.write('\r\n\$ ');
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pump();
+    expect(config()['enableSuggestions'], isTrue);
+    // A question that the user writes is no prompt.
+    tester.testTextInput.enterText('  about the token: ');
+    t.write('about the token: ');
     await tester.pumpAndSettle();
     expect(config()['enableSuggestions'], isTrue);
     await close(tester);

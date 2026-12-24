@@ -133,6 +133,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
 
   /// The program is asking for a password (see [isPasswordPrompt]).
   bool _atPassword = false;
+  Timer? _passwordTimer;
   double _bottomInset = 0;
   Timer? _insetTimer;
   bool _tapHintShown = false;
@@ -252,22 +253,43 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     });
   }
 
+  /// Ctrl or Alt. The keyboard starts anew, or it would send the space after
+  /// a word it completed together with the key they are for.
+  void _toggleModifier(VoidCallback toggle) {
+    _viewKey.currentState?.forgetTyped();
+    setState(toggle);
+  }
+
   void _toggleSuggestions() {
     setState(() => _suggestions = !_suggestions);
     Store.setPref('suggestions', '$_suggestions');
   }
 
   /// Turns the keyboard's suggestions off while a password is asked for.
-  /// After the frame: the terminal can also change while being laid out.
+  /// After the frame: the terminal can also change while being laid out. On
+  /// again only once the prompt is gone for a while: when zellij draws, the
+  /// cursor is elsewhere for a moment.
   void _lookForPassword() {
-    if (_asksForPassword == _atPassword) return;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      final now = _asksForPassword;
-      if (mounted && now != _atPassword) setState(() => _atPassword = now);
-    });
+    if (_asksForPassword) {
+      _passwordTimer?.cancel();
+      _passwordTimer = null;
+      if (_atPassword) return;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !_atPassword && _asksForPassword) setState(() => _atPassword = true);
+      });
+    } else if (_atPassword) {
+      _passwordTimer ??= Timer(const Duration(milliseconds: 500), () {
+        _passwordTimer = null;
+        if (mounted && _atPassword) setState(() => _atPassword = _asksForPassword);
+      });
+    }
   }
 
-  bool get _asksForPassword => isPasswordPrompt(textBeforeCursor(_terminal.buffer));
+  bool get _asksForPassword {
+    if (!isPasswordPrompt(textBeforeCursor(_terminal.buffer))) return false;
+    // Not when the user wrote the question: "about the token: ..."
+    return _atPassword || !(_viewKey.currentState?.typedText ?? '').contains(RegExp('[:：?？]'));
+  }
 
   void _setFontSize(double size) {
     setState(() => _fontSize = size.clamp(minFontSize, maxFontSize).toDouble());
@@ -856,6 +878,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     _retryTimer?.cancel();
     _countdown?.cancel();
     SoftKeyboard.visible.removeListener(_onKeyboardVisible);
+    _passwordTimer?.cancel();
     _insetTimer?.cancel();
     if (_wakelockVotes.remove(this)) _applyWakelock();
     _compose.dispose();
@@ -1997,8 +2020,8 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
                   ExtraKeysBar(
                     ctrl: _ctrl,
                     alt: _alt,
-                    onToggleCtrl: () => setState(() => _ctrl = !_ctrl),
-                    onToggleAlt: () => setState(() => _alt = !_alt),
+                    onToggleCtrl: () => _toggleModifier(() => _ctrl = !_ctrl),
+                    onToggleAlt: () => _toggleModifier(() => _alt = !_alt),
                     onKey: _sendKey,
                     onText: _terminal.textInput,
                   ),

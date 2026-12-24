@@ -258,6 +258,10 @@ class CustomTextEditState extends State<CustomTextEdit> with TextInputClient {
   /// an app of its own, hears it a moment later.
   final _sinceHeard = Stopwatch();
 
+  /// What the keyboard typed since its text was last forgotten; empty
+  /// without suggestions.
+  String get typedText => _Change._typed(_initEditingState.text, _currentEditingState.text);
+
   /// What is being sent is more than one key typed: a whole word, or one in
   /// place of another.
   bool get typingWord => _typingWord;

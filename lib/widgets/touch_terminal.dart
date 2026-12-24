@@ -44,12 +44,12 @@ double terminalWidth({required int columns, required double available, required 
   return math.max(available, columns * cell.width + terminalPadding.horizontal + 0.5);
 }
 
-const _secret = r'(password|passphrase|passcode|passwort|kennwort|wachtwoord|senha|contraseña|mot de passe|'
+const _secret = r'(password|passphrase|passcode|passwort|kennwort|wachtwoord|senha|contraseña|mot de passe|hasło|пароль|密码|密碼|パスワード|비밀번호|'
     r'verification code|one-time|\bPIN\b|\bOTP\b|\btoken\b|\bsecret\b|\bapi key\b)';
 
 /// Asks with a colon at the end, or starts with the word and asks with a
 /// question mark. What is typed may show as asterisks or dots.
-final _passwordPrompt = RegExp('($_secret.*[:：]|^\\W*((enter|your|the|new|current|old) )*$_secret.*[?？])\\s*[*•●∙·]*\\s*\$', caseSensitive: false);
+final _passwordPrompt = RegExp('($_secret.*[:：]|\\bcode *[:：]|^\\W*((enter|your|the|new|current|old) )*$_secret.*[?？])\\s*[*•●∙·]*\\s*\$', caseSensitive: false);
 
 /// Whether [text], what is before the cursor, asks for a password. What is
 /// typed there doesn't show, so it must not show in the keyboard's

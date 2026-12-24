@@ -228,6 +228,25 @@ void main() {
     out.clear();
     keyboard(t, '  please check it');
     expect(out.toString(), 'please check it', reason: 'dictated again');
+
+    // Forgotten again before the first answer: that one is no answer to it.
+    view.currentState!.forgetTyped();
+    await t.pump();
+    final first = Completer<ByteData?>();
+    final answers = [first.future, Completer<ByteData?>().future];
+    messenger.setMockMessageHandler(SystemChannels.textInput.name, (_) => answers.removeAt(0));
+    await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 250)));
+    keyboard(t, '  one');
+    view.currentState!.forgetTyped();
+    keyboard(t, '  two');
+    view.currentState!.forgetTyped();
+    expect(answers, isEmpty);
+    first.complete(SystemChannels.textInput.codec.encodeSuccessEnvelope(null));
+    await t.pump();
+    await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 250)));
+    out.clear();
+    keyboard(t, '  twos');
+    expect(out.toString(), 's');
     t.testTextInput.register();
   });
 
@@ -241,6 +260,9 @@ void main() {
     keyboard(t, '  has ');
     expect(words, [('h', false), ('\x7f', false), ('hel', true), ('\x7f', true), ('\x7f', true), ('as ', true)]);
     expect(view.currentState!.typingWord, isFalse);
+    expect(view.currentState!.typedText, 'has ');
+    view.currentState!.forgetTyped();
+    expect(view.currentState!.typedText, '');
   });
 
   testWidgets('forgotten while a letter is being sent', (t) async {
@@ -361,7 +383,10 @@ void main() {
       'Verification code: ',
       'Password for me@host? ',
       'Enter your password? ',
-      '密码 password：',
+      '密码：',
+      'Пароль: ',
+      'Security code: ',
+      '2FA code: ',
     ]) {
       expect(isPasswordPrompt(s), isTrue, reason: s);
     }
