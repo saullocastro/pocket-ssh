@@ -5,7 +5,7 @@ Newest first. Each `## X.Y.Z (date)` section becomes the notes of the GitHub Rel
 ## 1.7.3 (2026-12-24)
 
 - **One way of copying.** *Copy* in the ⋮ menu (it was called *Copy selection*) does the same as *Copy* beside the selected text. *Copy with line breaks as shown* is gone.
-- Copied text: a long `//` or `--` comment that was broken to fit the screen is joined again, while code below a comment stays apart in more cases, and so does a command that starts with `./`.
+- Copied text: a long `//` or `--` comment that was broken to fit the screen is more often joined again, while code below a comment stays apart in more cases, and so does a command that starts with `./`.
 
 ## 1.7.2 (2026-12-24)
 

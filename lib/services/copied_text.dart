@@ -174,7 +174,7 @@ class _Row {
     // The end of a statement, or of a row that says itself that it goes on.
     if (r';{}\'.contains(text[end - 1])) return true;
     if (words.contains(' # ')) return true;
-    if (_comment.hasMatch(words) && (!next._isProse || next.words.endsWith(';'))) return true;
+    if (_comment.hasMatch(words) && (!next._isProse || _notComment.hasMatch(next.words))) return true;
     if (!_isProse && (_statement.hasMatch(next.words) || next.firstWord == words.split(' ').first)) return true;
     if (words.contains(';') && _closing.hasMatch(next.words)) return true;
     if (_entry.hasMatch(words) && _entry.hasMatch(next.words)) return true;
@@ -209,6 +209,9 @@ final _statement = RegExp(r'^\.{0,2}(?:[\w.$]+(?:\[[^\]]*\])? (?:[-+*/|&:]?=|=>|
 
 final _slash = RegExp(r'^/');
 final _comment = RegExp(r'^(?:///?|--) |[;,{})] // ');
+
+/// Below a comment: `SELECT …`, `…;`, `… // …`, `public static …`.
+final _notComment = RegExp(r'^[A-Z]{2,}\b|;$| // |^(?:public|private|protected|static|final|const|export|import|return) ');
 final _option = RegExp(r'^--?[A-Za-z]');
 final _closing = RegExp(r'^(?:done|fi|esac)(?:$|[ ;|])');
 final _argument = RegExp(r'^\w+=');

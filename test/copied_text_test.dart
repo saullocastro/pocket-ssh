@@ -234,7 +234,10 @@ void main() {
       '// move a file from one location to another\nawait moveFile("file.txt", "renamed.txt");',
       '/// Whether the screen of it should stay lit\nbool screenShouldStayOn({',
       'closeAll(); // needed on some older phones\nfinal a = await something;',
-      '// tell it that this is not to be kept any\nreturn the old value;',
+      '// tell it that this is not to be kept any\ngive back the old value;',
+      '-- the old rows are not needed any longer so\nDROP TABLE runs',
+      '// Only what the other classes have to know of\npublic static final int',
+      'red, // used for all of the errors there are\ngreen, // used for the rest',
       '-- Remove all the rows that are too old now\nDELETE FROM runs WHERE year < 2020;',
       // YAML and settings
       'image: registry.example.org/web:latest\nrestart: unless-stopped',
