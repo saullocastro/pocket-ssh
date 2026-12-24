@@ -1840,9 +1840,9 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     if (text != null && text.isNotEmpty) _terminal.paste(text);
   }
 
-  Future<void> _copy({bool asShown = false}) async {
-    final touch = _touchKey.currentState;
-    final text = asShown ? touch?.selectedAsShown : touch?.selected;
+  /// What is selected: for the bar beside it and the menu alike.
+  Future<void> _copy() async {
+    final text = _touchKey.currentState?.selected;
     if (text == null) {
       _snack('Long-press the text to select it first. Drag on for more.', seconds: 4);
       return;
@@ -2280,8 +2280,6 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
                     await _paste();
                   case 'copy':
                     await _copy();
-                  case 'copyAsShown':
-                    await _copy(asShown: true);
                   case 'bigger':
                     _setFontSize(_fontSize + 1);
                   case 'smaller':
@@ -2307,9 +2305,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
                 if (_status == _Status.connected)
                   const PopupMenuItem(value: 'files', child: Text('Files (SFTP)')),
                 const PopupMenuItem(value: 'paste', child: Text('Paste')),
-                const PopupMenuItem(value: 'copy', child: Text('Copy selection')),
-                if (_touchKey.currentState?.selected != null)
-                  const PopupMenuItem(value: 'copyAsShown', child: Text('Copy with line breaks as shown')),
+                const PopupMenuItem(value: 'copy', child: Text('Copy')),
                 const PopupMenuItem(value: 'links', child: Text('Links…')),
                 const PopupMenuItem(value: 'bigger', child: Text('Larger text')),
                 const PopupMenuItem(value: 'smaller', child: Text('Smaller text')),
