@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:dartssh2/dartssh2.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/services.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:xterm/xterm.dart';
@@ -122,6 +123,15 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
   /// hardware keys only, so no tap, swipe, connect or focus change can
   /// bring the keyboard up.
   bool _softKeyboard = false;
+
+  /// Whether the on-screen keyboard may suggest words and take swipes in
+  /// the terminal; the same for all sessions. Off on an iPhone unless asked
+  /// for: there it comes with autocorrection, which changes commands.
+  static bool _suggestions = _suggestionsDefault;
+  static bool get _suggestionsDefault => defaultTargetPlatform != TargetPlatform.iOS;
+
+  /// The program is asking for a password (see [isPasswordPrompt]).
+  bool _atPassword = false;
   double _bottomInset = 0;
   Timer? _insetTimer;
   bool _tapHintShown = false;
@@ -191,6 +201,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
   void initState() {
     super.initState();
     _terminal.onOutput = _onInput;
+    _terminal.addListener(_lookForPassword);
     _terminal.onResize = (w, ht, pw, ph) {
       try {
         _session?.resizeTerminal(w, ht, pw, ph);
@@ -228,13 +239,35 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     final size = double.tryParse(await Store.pref('font_${h.id}') ?? '');
     final columns = int.tryParse(await Store.pref('columns_${h.id}') ?? '');
     final compose = await Store.pref('compose_open');
+    final suggestions = await Store.pref('suggestions');
     _tapHintShown = await Store.pref('keyboard_hint') == 'true';
     if (!mounted) return;
     setState(() {
       if (size != null) _fontSize = size;
       if (columns != null) _columns = columns;
       _composeOpen = compose == 'true';
+      _suggestions = suggestions == null ? _suggestionsDefault : suggestions == 'true';
     });
+  }
+
+  void _toggleSuggestions() {
+    setState(() => _suggestions = !_suggestions);
+    Store.setPref('suggestions', '$_suggestions');
+  }
+
+  /// Turns the keyboard's suggestions off while a password is asked for.
+  /// After the frame: the terminal can also change while being laid out.
+  void _lookForPassword() {
+    if (_asksForPassword == _atPassword) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final now = _asksForPassword;
+      if (mounted && now != _atPassword) setState(() => _atPassword = now);
+    });
+  }
+
+  bool get _asksForPassword {
+    final buffer = _terminal.buffer;
+    return isPasswordPrompt(buffer.currentLine.getText(0, buffer.cursorX));
   }
 
   void _setFontSize(double size) {
@@ -932,6 +965,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
       _quickExit = false;
       _startHeartbeat(gen);
       setState(() => _status = _Status.connected);
+      _viewKey.currentState?.forgetTyped(); // a new line, with nothing on it
       _report();
       // Not over another session or the host list: it waits until this
       // one is shown.
@@ -1261,6 +1295,14 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
   // ------------------------------------------------------------------ input
 
   void _onInput(String data) {
+    // The keyboard completes and replaces words from what it typed: any
+    // other input to the program ends that word. So does a typed letter that
+    // became a key with Ctrl or Alt, a line break, or one that goes nowhere.
+    if (!isMouseReport(data) && !isAutomaticReply(data)) {
+      _viewKey.currentState?.forgetTyped(
+        evenTyping: _status != _Status.connected || _ctrl || _alt || data.contains(RegExp(r'[\r\n]')),
+      );
+    }
     if (_status != _Status.connected) {
       // Disconnected, or connecting for a while: Enter starts again.
       if (data.contains('\r')) reconnect();
@@ -1874,6 +1916,8 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
                     _setFontSize(_fontSize - 1);
                   case 'width':
                     await _chooseWidth();
+                  case 'suggestions':
+                    _toggleSuggestions();
                   case 'screen':
                     _toggleKeepScreenOn();
                   case 'files':
@@ -1895,6 +1939,11 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
                 PopupMenuItem(
                   value: 'width',
                   child: Text(_columns == 0 ? 'Terminal width…' : 'Terminal width ($_columns)…'),
+                ),
+                CheckedPopupMenuItem(
+                  value: 'suggestions',
+                  checked: _suggestions,
+                  child: const Text('Word suggestions'),
                 ),
                 CheckedPopupMenuItem(
                   value: 'screen',
@@ -1923,6 +1972,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
                   onFontSize: _setFontSize,
                   columns: _columns,
                   softKeyboard: _softKeyboard,
+                  suggestions: _suggestions && !_atPassword,
                   onPlainTap: _onPlainTap,
                   onUnscrollableSwipe: _onUnscrollableSwipe,
                 ),

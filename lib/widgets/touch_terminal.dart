@@ -44,6 +44,14 @@ double terminalWidth({required int columns, required double available, required 
   return math.max(available, columns * cell.width + terminalPadding.horizontal + 0.5);
 }
 
+/// Whether [line], the text before the cursor, asks for a password. What is
+/// typed there doesn't show, so it must not show in the keyboard's
+/// suggestions either.
+bool isPasswordPrompt(String line) => RegExp(
+      r'(password|passphrase|passcode|passwort|kennwort|wachtwoord|senha|contraseña|mot de passe|\bPIN\b)[^:]*: *$',
+      caseSensitive: false,
+    ).hasMatch(line);
+
 /// Whether [data], about to go to the server, is a mouse report.
 bool isMouseReport(String data) => data.startsWith('\x1b[<') || data.startsWith('\x1b[M');
 
@@ -234,6 +242,7 @@ class TouchTerminal extends StatefulWidget {
     required this.onFontSize,
     this.columns = 0,
     this.softKeyboard = false,
+    this.suggestions = false,
     this.onPlainTap,
     this.onUnscrollableSwipe,
   });
@@ -253,6 +262,9 @@ class TouchTerminal extends StatefulWidget {
 
   /// Whether the terminal takes input from the on-screen keyboard.
   final bool softKeyboard;
+
+  /// Whether the on-screen keyboard may suggest words and take swipes.
+  final bool suggestions;
 
   /// A tap that no program took as a mouse click.
   final VoidCallback? onPlainTap;
@@ -511,6 +523,7 @@ class TouchTerminalState extends State<TouchTerminal> {
                   textStyle: TerminalStyle(fontSize: widget.fontSize),
                   padding: terminalPadding,
                   deleteDetection: true,
+                  suggestions: widget.suggestions,
                   // Never turn swipes into arrow keys: in tmux or screen with
                   // the mouse off they would reach the shell or the agent and
                   // scroll through its prompt history, so a later Enter would

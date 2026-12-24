@@ -1787,6 +1787,81 @@ void main() {
     await close(tester);
   }, skip: python == null);
 
+  testWidgets('the keyboard suggests words, and a key from the keys row doesn\'t overtake or repeat them', (tester) async {
+    Map<dynamic, dynamic> config() =>
+        (tester.testTextInput.log.lastWhere((c) => c.method == 'TextInput.setClient').arguments as List)[1] as Map;
+    void keyboard(String text, {int? from}) => tester.testTextInput.updateEditingValue(TextEditingValue(
+          text: text,
+          selection: TextSelection.collapsed(offset: text.length),
+          composing: from == null ? TextRange.empty : TextRange(start: from, end: text.length),
+        ));
+    // Longer than letters may still come in for the forgotten word.
+    Future<void> later() => tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 250)));
+
+    await open(tester, 'shell');
+    await tester.tap(find.byTooltip('Show keyboard'));
+    await tester.pumpAndSettle();
+    expect(config()['enableSuggestions'], isTrue);
+
+    keyboard('  cd ind', from: 5); // in the middle of a word
+    await tester.tap(find.text('Tab'));
+    await settle(tester);
+    expect(sent('shell'), 'cd ind\t');
+    await later();
+    keyboard('  sr', from: 2);
+    keyboard('  src ');
+    await settle(tester);
+    expect(sent('shell'), 'cd ind\tsrc ', reason: 'nothing of the word before Tab comes again');
+
+    // Ctrl takes the first letter, and that is no letter on the line.
+    await tester.tap(find.text('Ctrl'));
+    await tester.pump();
+    keyboard('  src c', from: 6);
+    await settle(tester);
+    expect(sent('shell'), 'cd ind\tsrc \x03');
+    await later();
+    keyboard('  ls', from: 2);
+    await tester.testTextInput.receiveAction(TextInputAction.newline);
+    await settle(tester);
+    expect(sent('shell'), 'cd ind\tsrc \x03ls\r');
+    await later();
+    keyboard('  l');
+    await settle(tester);
+    expect(sent('shell'), 'cd ind\tsrc \x03ls\rl');
+
+    // Turned off in the menu, and it stays off.
+    await tester.tap(find.byTooltip('More'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Word suggestions'));
+    await tester.pumpAndSettle();
+    expect(storage['pref_suggestions'], 'false');
+    expect(config()['enableSuggestions'], isFalse);
+    await close(tester);
+    await open(tester, 'shell');
+    await tester.tap(find.byTooltip('Show keyboard'));
+    await tester.pumpAndSettle();
+    expect(config()['enableSuggestions'], isFalse);
+    await close(tester);
+  }, skip: python == null);
+
+  testWidgets('no suggestions while a password is asked for', (tester) async {
+    Map<dynamic, dynamic> config() =>
+        (tester.testTextInput.log.lastWhere((c) => c.method == 'TextInput.setClient').arguments as List)[1] as Map;
+    await open(tester, 'wide');
+    await tester.tap(find.byTooltip('Show keyboard'));
+    await tester.pumpAndSettle();
+    expect(config()['enableSuggestions'], isTrue);
+    final t = tester.widget<TouchTerminal>(terminal()).terminal;
+    t.write('sudo true\r\n[sudo] password for me: ');
+    await tester.pumpAndSettle();
+    expect(config()['enableSuggestions'], isFalse);
+    expect(tester.testTextInput.isVisible, isTrue, reason: 'the keyboard stays');
+    t.write('\r\n\$ ');
+    await tester.pumpAndSettle();
+    expect(config()['enableSuggestions'], isTrue);
+    await close(tester);
+  }, skip: python == null);
+
   testWidgets('a hardware keyboard types into the terminal while the on-screen one is hidden', (tester) async {
     tester.testTextInput.log.clear();
     await open(tester, 'shell');
