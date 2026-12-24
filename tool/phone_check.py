@@ -173,6 +173,8 @@ def floating():
     if not used.endswith(".FloatingKeyboard"):
         fail("another keyboard is used: " + used)
     print("it takes", told().split()[1], "of room")
+    if told() != "true 0.0":
+        print("WARNING: so this doesn't show the case without any room")
     shot("5-floating")
     adb("shell", "uiautomator dump --windows /sdcard/w.xml", check=False)
     key = re.search(r'text="hide me"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', adb("shell", "cat /sdcard/w.xml"), re.I)

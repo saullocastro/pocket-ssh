@@ -56,6 +56,15 @@ final _passwordPrompt = RegExp('($_secret.*[:：]|\\bcode *[:：]|^\\W*((enter|y
 /// suggestions either.
 bool isPasswordPrompt(String text) => _passwordPrompt.hasMatch(text);
 
+/// Whether the user wrote the question at the end of [text], the text before
+/// the cursor ("about the token: "): it is in what they [typed], and the
+/// program shows that. What was typed ahead of a prompt doesn't show.
+bool isOwnQuestion(String text, String typed) {
+  String close(String s) => s.replaceAll(RegExp(r'\s'), ''); // it may wrap
+  final asked = close(typed.substring(0, typed.lastIndexOf(RegExp('[:：?？]')) + 1));
+  return asked.isNotEmpty && close(text).contains(asked.substring(math.max(0, asked.length - 8)));
+}
+
 /// The text before the cursor, with that of the rows above that it goes on
 /// from: a long prompt takes more than one on a phone. Within a pane of
 /// zellij or tmux, which break the rows themselves, that is between its

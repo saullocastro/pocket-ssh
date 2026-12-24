@@ -307,11 +307,14 @@ class CustomTextEditState extends State<CustomTextEdit> with TextInputClient {
       if (_sinceHeard.elapsedMilliseconds > 200) {
         _forgotten = null;
       } else {
-        // Typed onto the forgotten text?
-        final onto = _Change(init, forgotten, text);
-        if (onto.size < change.size) {
+        // Typed onto the forgotten text? Just the same text again, once the
+        // system has heard, is new: "y", Enter and "y", say.
+        final onto = _Change(init, forgotten, text), heard = _sinceHeard.isRunning;
+        if (onto.size < change.size && !(heard && onto.size == 0)) {
           change = onto;
           late = true;
+        } else if (heard) {
+          _forgotten = null;
         }
       }
     }

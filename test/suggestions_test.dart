@@ -209,6 +209,31 @@ void main() {
     expect(out.toString(), ' xyz');
   });
 
+  testWidgets('the same again at once is typed again', (t) async {
+    await open(t);
+    keyboard(t, '  y', from: 2);
+    view.currentState!.forgetTyped(); // Enter, say
+    await t.pump();
+    keyboard(t, '  y', from: 2);
+    expect(out.toString(), 'yy');
+    view.currentState!.forgetTyped();
+    await t.pump();
+    keyboard(t, '  l', from: 2);
+    keyboard(t, '  ls', from: 2);
+    view.currentState!.forgetTyped();
+    await t.pump();
+    keyboard(t, '  l', from: 2);
+    keyboard(t, '  ls', from: 2);
+    expect(out.toString(), 'yylsls');
+    // What isn't typed onto it shows that the keyboard has heard, too.
+    out.clear();
+    view.currentState!.forgetTyped();
+    await t.pump();
+    keyboard(t, '  l', from: 2);
+    keyboard(t, '  lsof ');
+    expect(out.toString(), 'lsof ');
+  });
+
   testWidgets('a busy app gets letters late, and still none twice', (t) async {
     await open(t);
     keyboard(t, '  please check', from: 9);
@@ -441,6 +466,14 @@ void main() {
       final t = at(20)..write('x' * 20);
       expect(textBeforeCursor(t.buffer), 'x' * 20);
     });
+  });
+
+  test('a question of the user\'s own', () {
+    expect(isOwnQuestion('> about the token: ', 'about the token: '), isTrue);
+    expect(isOwnQuestion('> and now about the to ken: ', 'and now about the token: i'), isTrue);
+    expect(isOwnQuestion('[sudo] password for me: ', 'pa:ss'), isFalse);
+    expect(isOwnQuestion('Password: ', ''), isFalse);
+    expect(isOwnQuestion('Password: ', 'y'), isFalse);
   });
 
   test('the wheel is told from a click', () {

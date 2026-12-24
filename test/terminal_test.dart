@@ -1997,6 +1997,19 @@ void main() {
     await tester.pump(const Duration(milliseconds: 600));
     await tester.pump();
     expect(config()['enableSuggestions'], isTrue);
+    // Not while the user goes on typing.
+    t.write('Password: ');
+    await tester.pumpAndSettle();
+    expect(config()['enableSuggestions'], isFalse);
+    t.write('\r\n\$ ');
+    for (var i = 0; i < 3; i++) {
+      await tester.pump(const Duration(milliseconds: 400));
+      tester.testTextInput.enterText('  l');
+    }
+    expect(config()['enableSuggestions'], isFalse);
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pump();
+    expect(config()['enableSuggestions'], isTrue);
     // A question that the user writes is no prompt.
     tester.testTextInput.enterText('  about the token: ');
     t.write('about the token: ');

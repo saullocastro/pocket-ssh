@@ -286,9 +286,9 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
   }
 
   bool get _asksForPassword {
-    if (!isPasswordPrompt(textBeforeCursor(_terminal.buffer))) return false;
-    // Not when the user wrote the question: "about the token: ..."
-    return _atPassword || !(_viewKey.currentState?.typedText ?? '').contains(RegExp('[:：?？]'));
+    final text = textBeforeCursor(_terminal.buffer);
+    if (!isPasswordPrompt(text)) return false;
+    return _atPassword || !isOwnQuestion(text, _viewKey.currentState?.typedText ?? '');
   }
 
   void _setFontSize(double size) {
@@ -1328,6 +1328,12 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
   // ------------------------------------------------------------------ input
 
   void _onInput(String data) {
+    if (_passwordTimer != null) {
+      // Not while typing: the keyboard is attached again for it.
+      _passwordTimer!.cancel();
+      _passwordTimer = null;
+      _lookForPassword();
+    }
     // The keyboard completes and replaces words from what it typed: any
     // other input to the program ends that word: a click can go to another
     // pane of zellij, but the wheel only scrolls. So does a typed letter
