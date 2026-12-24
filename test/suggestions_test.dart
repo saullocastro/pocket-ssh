@@ -380,6 +380,7 @@ void main() {
             view.currentState!.forgetTyped();
             done += typed;
             typed = '';
+            await t.pump(); // the system has heard of it: the 0.2 s begin now
             await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 201)));
             continue;
         }

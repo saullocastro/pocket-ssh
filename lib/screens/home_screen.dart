@@ -1,6 +1,9 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../services/attachments.dart';
 import '../services/sessions.dart';
 import '../services/store.dart';
 import 'host_list_screen.dart';
@@ -19,13 +22,15 @@ class HomeScreen extends StatefulWidget {
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen> {
+class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   late final Sessions _sessions = widget.sessions ?? Sessions();
 
   @override
   void initState() {
     super.initState();
     _sessions.addListener(_changed);
+    WidgetsBinding.instance.addObserver(this);
+    PickedCopies.clear(); // left by an app that was closed meanwhile
     _reopen();
   }
 
@@ -35,11 +40,17 @@ class _HomeScreenState extends State<HomeScreen> {
   /// Opens the sessions that were open when the system closed the app (it
   /// does, to have room for others), and shows the one that was on screen:
   /// with a startup command, back in the same zellij session. Those closed
-  /// in the app stay closed.
+  /// or disconnected by the user stay so.
+  ///
+  /// Not if the app ended right after it did this the last time: whatever a
+  /// session shows could then end it at each start, with no way out.
   Future<void> _reopen() async {
     try {
       final last = await Store.openSessions();
-      if (last.ids.isNotEmpty) {
+      if (last.ids.isNotEmpty && !await Store.reopening()) {
+        await Store.setReopening(true);
+        if (!mounted) return;
+        _reopened = Timer(const Duration(seconds: 10), _reopenedWell);
         final hosts = {for (final h in await Store.loadHosts()) h.id: h};
         if (!mounted) return;
         final before = _sessions.current; // opened by hand meanwhile
@@ -58,14 +69,33 @@ class _HomeScreenState extends State<HomeScreen> {
       // Then the list of hosts, as ever.
     }
     if (!mounted) return;
+    if (_reopened == null) Store.setReopening(false).catchError((Object _) {});
     _saved = '';
     _saveOpen();
+  }
+
+  Timer? _reopened;
+
+  void _reopenedWell() {
+    if (_reopened == null) return;
+    _reopened!.cancel();
+    _reopened = null;
+    Store.setReopening(false).catchError((Object _) {});
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // The user leaves it, so it does run.
+    if (state == AppLifecycleState.paused) _reopenedWell();
   }
 
   /// Keeps which sessions are open, for [_reopen].
   void _saveOpen() {
     if (_saved == null) return;
-    final ids = [for (final s in _sessions.all) s.host.id];
+    final ids = [
+      for (final s in _sessions.all)
+        if (!s.disconnected) s.host.id,
+    ];
     final current = _sessions.current?.host.id;
     final now = '$ids $current';
     if (now == _saved) return;
@@ -76,6 +106,8 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void dispose() {
     _sessions.removeListener(_changed);
+    WidgetsBinding.instance.removeObserver(this);
+    _reopenedWell();
     if (widget.sessions == null) _sessions.dispose();
     super.dispose();
   }

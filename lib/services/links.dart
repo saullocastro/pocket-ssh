@@ -47,8 +47,12 @@ final _run = RegExp('[$_chars]+');
 List<String> linksIn(Buffer buffer, {int rows = 500}) {
   final found = <String>[];
   void add(String text) {
-    final link = webLink(_trimmed(text));
-    if (link != null && !found.contains(link)) found.add(link);
+    // Two in one: Markdown's [address](address), or 'address','address'.
+    for (final part in text.split(RegExp(r"\]\(|',"))) {
+      final m = _start.firstMatch(part);
+      final link = m == null ? null : webLink(_trimmed(m[0]!));
+      if (link != null && !found.contains(link)) found.add(link);
+    }
   }
 
   final lines = buffer.lines;
@@ -65,6 +69,7 @@ List<String> linksIn(Buffer buffer, {int rows = 500}) {
       var text = m[0]!;
       var sure = true; // so far, by the terminal's own word
       var whole = true; // the pieces fill their rows: nothing else on them
+      var more = ''; // what the rows below add
       final asItStands = text;
       var end = m.end;
       for (var next = y + 1; next < lines.length; next++) {
@@ -89,13 +94,15 @@ List<String> linksIn(Buffer buffer, {int rows = 500}) {
         sure = false;
         whole = whole && inPane.substring(run.end).trim().isEmpty;
         text += run[0]!;
+        more += run[0]!;
         begun.add((next, l + run.start));
         // The rows of one address all end in the same column.
         if (l + run.end != end) break;
       }
       links.add(sure
           ? [text]
-          : whole
+          // A lone word below is more likely just that.
+          : whole && (more.length > 12 || more.contains(RegExp(r'[0-9/=&%?_-]')))
               ? [text, asItStands]
               : [asItStands, text]);
     }

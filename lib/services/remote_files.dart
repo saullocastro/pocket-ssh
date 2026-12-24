@@ -43,6 +43,9 @@ class Transfer {
   final int? total;
   int done = 0;
 
+  /// The temporary file an upload is written to, once there is one.
+  String? partial;
+
   /// The data is all sent and the file is being put in place; this step
   /// can't be cancelled.
   bool finishing = false;
@@ -175,6 +178,20 @@ class RemoteFiles {
     step.ignore();
     _tidying = Future.wait([_tidying, step]).then((_) {}, onError: (Object _) {});
   }
+
+  /// Removes the partial file [path] an upload left behind, if it is there.
+  Future<void> removePartial(String path) => _quietly(() => sftp.remove(path));
+
+  /// Removes, in the background, partial files in [dir] from days before:
+  /// uploads that ended with the app or the connection.
+  void sweepPartials(String dir) => _tidy(() async {
+        final yesterday = DateTime.now().subtract(const Duration(days: 1));
+        for (final e in await list(dir, showHidden: true)) {
+          final modified = e.modified;
+          if (e.isDirectory || !e.name.endsWith(partSuffix) || modified == null || modified.isAfter(yesterday)) continue;
+          await removePartial(e.path);
+        }
+      }());
 
   /// Closes once nothing is left to clean up on the server, or it takes too
   /// long.
@@ -346,7 +363,7 @@ class RemoteFiles {
       throw RemoteFileExists(path);
     }
 
-    final temp = partialPath(target);
+    final temp = transfer.partial = partialPath(target);
     final opening = sftp.open(
       temp,
       mode: SftpFileOpenMode.write | SftpFileOpenMode.create | SftpFileOpenMode.exclusive,

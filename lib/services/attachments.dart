@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:dartssh2/dartssh2.dart';
 import 'package:file_picker/file_picker.dart';
@@ -16,7 +17,10 @@ String attachmentName(String name) {
   n = n.replaceFirst(RegExp(r'^[._-]+'), '');
   if (n.isEmpty) n = 'file';
   final (stem, extension) = _split(n);
-  return stem.length <= 80 ? n : '${String.fromCharCodes(stem.runes.take(80))}$extension';
+  // Servers take names of 255 bytes, and a letter can be four.
+  var bytes = 0;
+  final kept = stem.runes.takeWhile((r) => (bytes += utf8.encode(String.fromCharCode(r)).length) <= 150);
+  return '${String.fromCharCodes(kept)}$extension';
 }
 
 /// The [n]th name to try when [name] is taken: `plot.png`, `plot-2.png`…
@@ -30,6 +34,25 @@ String numberedName(String name, int n) {
   final dot = name.lastIndexOf('.');
   // A long "extension" is part of the name.
   return dot <= 0 || name.length - dot > 12 ? (name, '') : (name.substring(0, dot), name.substring(dot));
+}
+
+/// The file picker's copies of picked files, in the app's cache. It can only
+/// remove all of them, so that waits until none is needed: each one who
+/// picks, or still has to send a picked file, [hold]s them meanwhile.
+class PickedCopies {
+  static int _holds = 0;
+
+  static void hold([int n = 1]) => _holds += n;
+
+  static void release([int n = 1]) {
+    _holds -= n;
+    clear();
+  }
+
+  /// Removes them, unless they are needed.
+  static void clear() {
+    if (_holds == 0) FilePicker.clearTemporaryFiles().catchError((Object _) {});
+  }
 }
 
 /// The files picked for a message, on their way to the server one by one.
@@ -49,11 +72,6 @@ class Attachments extends ChangeNotifier {
   /// The server doesn't answer: the connection may be dead.
   final VoidCallback? onSuspect;
 
-  /// Files waiting in any session. The picker's copies of them (iPhone) are
-  /// removed only once there are none.
-  static int _allWaiting = 0;
-  static bool get anyWaiting => _allWaiting > 0;
-
   final _waiting = <PlatformFile>[];
   Transfer? _transfer;
   String? _error;
@@ -64,6 +82,19 @@ class Attachments extends ChangeNotifier {
 
   /// A file whose upload is cut this often is not tried again by itself.
   static const maxDrops = 5;
+
+  /// Partial files that dropped connections left on the server.
+  final _left = <String>[];
+  bool _swept = false;
+  Future<void> _ran = Future.value();
+  Future<void> _closing = Future.value();
+
+  /// Completes once a cancelled upload has ended, and what it left on the
+  /// server is cleaned up.
+  Future<void> tidied() async {
+    await _ran;
+    await _closing;
+  }
 
   bool get isEmpty => _waiting.isEmpty;
   int get length => _waiting.length;
@@ -79,16 +110,16 @@ class Attachments extends ChangeNotifier {
   void add(List<PlatformFile> files) {
     if (files.isEmpty || _disposed) return;
     _waiting.addAll(files);
-    _allWaiting += files.length;
+    PickedCopies.hold(files.length);
     notifyListeners();
-    if (_error == null) _run();
+    if (_error == null) _start();
   }
 
   /// There is a connection (again).
   void connected() {
     // It was the connection, then.
     if (_noAnswer) _error = null;
-    if (_error == null) _run();
+    if (_error == null) _start();
   }
 
   /// After an [error].
@@ -96,7 +127,7 @@ class Attachments extends ChangeNotifier {
     _error = null;
     _drops = 0;
     notifyListeners();
-    _run();
+    _start();
   }
 
   /// Gives up the file on its way and those after it.
@@ -109,14 +140,18 @@ class Attachments extends ChangeNotifier {
   }
 
   void _drop(int n) {
+    if (n == 0) return;
     _waiting.removeRange(0, n);
-    _allWaiting -= n;
-    if (!anyWaiting) FilePicker.clearTemporaryFiles().catchError((Object _) {});
+    PickedCopies.release(n);
+  }
+
+  void _start() {
+    if (_running || _disposed) return;
+    _running = true;
+    _ran = _run();
   }
 
   Future<void> _run() async {
-    if (_running || _disposed) return;
-    _running = true;
     try {
       while (_waiting.isNotEmpty && !_disposed) {
         final ssh = client();
@@ -141,6 +176,9 @@ class Attachments extends ChangeNotifier {
         } catch (e) {
           // The end of the file's channel can come just before that of the
           // connection.
+          if (_disposed || _waiting.isEmpty || !identical(_waiting.first, file)) continue; // cancelled
+          final partial = t.partial;
+          if (partial != null) _left.add(partial);
           if (e is! SftpStatusError && !ssh.isClosed) await Future<void>.delayed(const Duration(milliseconds: 300));
           if (_disposed || _waiting.isEmpty || !identical(_waiting.first, file)) continue; // cancelled
           final now = client();
@@ -184,15 +222,21 @@ class Attachments extends ChangeNotifier {
       if (!await t.orCancelled(files.exists(folder).timeout(_answerTimeout))) {
         await t.orCancelled(files.mkdir(folder, private: true).timeout(_answerTimeout));
       }
+      for (final path in _left.toList()) {
+        await t.orCancelled(files.removePartial(path));
+        _left.remove(path);
+      }
       final name = attachmentName(file.name);
       for (var n = 1;; n++) {
         final path = joinPath(folder, numberedName(name, n));
         if (await t.orCancelled(files.exists(path).timeout(_answerTimeout))) continue;
         await files.upload(file.readAsByteStream(), path, t);
+        if (!_swept) files.sweepPartials(folder);
+        _swept = true;
         return path;
       }
     } finally {
-      unawaited(files.closeWhenTidy());
+      _closing = files.closeWhenTidy();
     }
   }
 

@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:pocket_ssh/main.dart';
 import 'package:pocket_ssh/models/host.dart';
 import 'package:pocket_ssh/screens/host_edit_screen.dart';
+import 'package:pocket_ssh/services/store.dart';
 import 'package:pocket_ssh/version.dart';
 import 'package:xterm/xterm.dart';
 
@@ -13,6 +14,7 @@ import 'package:xterm/xterm.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   final storage = <String, String>{};
+  var unreadable = 0; // reads of the hosts that fail
 
   setUp(() {
     storage.clear();
@@ -23,6 +25,10 @@ void main() {
         final key = args['key'] as String?;
         switch (call.method) {
           case 'read':
+            if (key == 'hosts_v1' && unreadable > 0) {
+              unreadable--;
+              throw PlatformException(code: 'locked');
+            }
             return storage[key];
           case 'write':
             storage[key!] = args['value'] as String;
@@ -57,6 +63,22 @@ void main() {
     storage['hosts_v1'] = '[{"id":"1","hostname":"example.org","username":"ana"}]';
     await tester.pumpWidget(const PocketSshApp());
     await tester.pumpAndSettle();
+    expect(find.text('ana@example.org'), findsWidgets);
+  });
+
+  testWidgets('hosts that could not be read for a moment are not lost when one is added', (tester) async {
+    storage['hosts_v1'] = '[{"id":"1","hostname":"example.org","username":"ana"}]';
+    unreadable = 1;
+    await tester.pumpWidget(const PocketSshApp());
+    await tester.pumpAndSettle();
+    expect(find.text('ana@example.org'), findsNothing);
+    await tester.tap(find.text('Add host').first);
+    await tester.pumpAndSettle();
+    await tester.enterText(find.widgetWithText(TextFormField, 'Host name or IP'), 'hpc.example.org');
+    await tester.enterText(find.widgetWithText(TextFormField, 'Username'), 'me');
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect([for (final h in await Store.loadHosts()) h.hostname], ['example.org', 'hpc.example.org']);
     expect(find.text('ana@example.org'), findsWidgets);
   });
 

@@ -47,6 +47,19 @@ void main() {
     expect(linksIn(t.buffer), ['https://example.org/abcdefghij', 'https://example.org/abcdefghijand']);
   });
 
+  test('one word below a link that nearly fills its row is likely just that', () {
+    final t = screen(30, 10, 'https://example.org/abcdefgh\r\nDone\r\n');
+    expect(linksIn(t.buffer).first, 'https://example.org/abcdefgh');
+    final u = screen(30, 10, 'https://example.org/abcdefgh\r\ni?x=1\r\n');
+    expect(linksIn(u.buffer).first, 'https://example.org/abcdefghi?x=1');
+  });
+
+  test('two links written as one word', () {
+    final t = screen(90, 10, "[https://a.example/x](https://a.example/y) ['https://a.example/1','https://b.example/2']\r\n");
+    expect(linksIn(t.buffer),
+        ['https://a.example/1', 'https://b.example/2', 'https://a.example/x', 'https://a.example/y']);
+  });
+
   test('one that ends well before the edge is not joined', () {
     final t = screen(40, 10, '\x1b[?1049hhttps://example.org/abc\r\nword\r\n');
     expect(linksIn(t.buffer), ['https://example.org/abc']);
@@ -86,7 +99,8 @@ void main() {
     expect(attachmentName('-rf'), 'rf');
     expect(attachmentName('…'), 'file');
     expect(attachmentName('análise.pdf'), 'análise.pdf');
-    expect(attachmentName('${'x' * 300}.jpeg'), '${'x' * 80}.jpeg');
+    expect(attachmentName('${'x' * 300}.jpeg'), '${'x' * 150}.jpeg');
+    expect(attachmentName('${'図' * 100}.pdf'), '${'図' * 50}.pdf', reason: '3 bytes each');
     expect(numberedName('plot.png', 1), 'plot.png');
     expect(numberedName('plot.png', 3), 'plot-3.png');
     expect(numberedName('README', 2), 'README-2');

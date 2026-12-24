@@ -267,51 +267,69 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     final compose = await Store.pref('compose_open');
     final suggestions = await Store.pref('suggestions');
     _tapHintShown = await Store.pref('keyboard_hint') == 'true';
-    final draft = await Store.draft(h.id) ?? '';
+    final draft = await Store.draft(h.id);
     if (!mounted) return;
     setState(() {
       if (size != null) _fontSize = size;
       if (columns != null) _columns = columns;
       _composeOpen = compose == 'true';
       _suggestions = suggestions == null ? _suggestionsDefault : suggestions == 'true';
-      if (draft.isNotEmpty) {
-        final begun = _compose.text; // while it was read
-        _compose.text = begun.trim().isEmpty ? draft : '$draft\n\n$begun';
+      final parts = [
+        for (final s in [draft.unsent, draft.text, _compose.text]) // the last: begun while it was read
+          if (s.trim().isNotEmpty) s,
+      ];
+      if (draft.unsent.isNotEmpty || draft.text.isNotEmpty) {
+        _compose.text = parts.join('\n\n');
         _composeOpen = true;
       }
     });
     _draftSaved = draft;
     _draftChanged();
+    if (draft.unsent.isNotEmpty) {
+      _notice = 'The app was closed right after you sent your message. '
+          'It is back in the compose bar, in case it did not arrive.';
+      if (widget.active) _showNotice();
+    }
   }
 
   // ------------------------------------------------------------------ draft
 
+  /// Said once this session is on screen.
+  String? _notice;
+
+  void _showNotice() {
+    final notice = _notice;
+    if (notice == null) return;
+    _notice = null;
+    _snack(notice, seconds: 6);
+  }
+
   /// What is kept of the message being written, should the system close the
   /// app meanwhile; null until it has been read.
-  String? _draftSaved;
+  ({String text, String unsent})? _draftSaved;
   Timer? _draftTimer;
   Future<void> _draftWrites = Future.value();
 
-  /// What would have to be written again: messages the server hasn't
-  /// confirmed, and what is in the compose bar.
-  String get _draft => [
-        for (final m in _unconfirmed) m.text,
-        if (_compose.text.trim().isNotEmpty) _compose.text,
-      ].join('\n\n');
+  /// What would have to be written again: what is in the compose bar, and
+  /// messages the server hasn't confirmed.
+  ({String text, String unsent}) get _draft =>
+      (text: _compose.text, unsent: _unconfirmed.map((m) => m.text).join('\n\n'));
 
   void _draftChanged() {
     if (_draftSaved == null || _draft == _draftSaved) return;
+    if (!_visible) return _saveDraft(); // there may be no later
     _draftTimer ??= Timer(const Duration(seconds: 1), _saveDraft);
   }
 
   void _saveDraft() {
     _draftTimer?.cancel();
     _draftTimer = null;
-    final text = _draft;
-    if (_draftSaved == null || text == _draftSaved) return;
-    _draftSaved = text;
+    final draft = _draft;
+    if (_draftSaved == null || draft == _draftSaved) return;
+    _draftSaved = draft;
     final id = h.id;
-    _draftWrites = _draftWrites.then((_) => Store.setDraft(id, text)).catchError((Object _) {});
+    _draftWrites =
+        _draftWrites.then((_) => Store.setDraft(id, text: draft.text, unsent: draft.unsent)).catchError((Object _) {});
   }
 
   /// Ctrl or Alt. The keyboard starts anew, or it would send the space after
@@ -440,6 +458,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
         // Shown again: the focus for a hardware keyboard (never the
         // on-screen one), unless the compose bar is being written in.
         if (_onTop && !_composeFocus.hasFocus) _focusTerminal();
+        _showNotice();
         if (_filesAfterLogin && _status == _Status.connected && _onTop) {
           _filesAfterLogin = false;
           _openFiles(focusTerminal: true);
@@ -561,6 +580,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
         _Status.connected => SessionStatus.connected,
         _Status.closed => _retryAt != null ? SessionStatus.reconnecting : SessionStatus.closed,
       },
+      disconnected: _userClosed,
     );
   }
 
@@ -675,6 +695,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
       _saveDraft(); // the system may close the app without a word
       _retryTimer?.cancel();
       _attemptCheck?.cancel(); // armed again on coming back
+      _uploadCheck?.cancel();
       _stopCountdown();
       _syncWakelock();
       return;
@@ -707,6 +728,8 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
       _checkAlive(wasVisible
           ? 'The server stopped answering.'
           : 'The connection was lost while the app was in the background.');
+    } else if (_status == _Status.connected && _attachments.transfer != null && !wasVisible) {
+      _checkUpload();
     }
     _syncWakelock();
   }
@@ -730,6 +753,26 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
   }
 
   Timer? _attemptCheck;
+
+  /// Back on screen while a file goes out. The server answers for each piece
+  /// it gets, and the ping besides: if it says nothing at all for a while,
+  /// the connection died meanwhile. (The upload starts again on the next one;
+  /// one in the Files screen would not, so that gets more patience, see
+  /// [_silentTicks].)
+  void _checkUpload() {
+    final gen = _generation;
+    final heard = _heard;
+    _client?.ping().ignore();
+    _uploadCheck?.cancel();
+    _uploadCheck = Timer(const Duration(seconds: 15), () {
+      if (!mounted || !_visible || gen != _generation || _status != _Status.connected || _heard != heard) return;
+      _client?.close();
+      _retries = 0;
+      _onClosed(gen, 'The connection was lost while the app was in the background.');
+    });
+  }
+
+  Timer? _uploadCheck;
 
   /// Turns the platform's keep-screen-on flag on or off to match the
   /// current state. Called whenever the status, the app's foreground state
@@ -959,17 +1002,25 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     _insetTimer?.cancel();
     if (_wakelockVotes.remove(this)) _applyWakelock();
     _saveDraft();
+    final uploading = _attachments.transfer != null;
     _attachments.dispose();
     _compose.dispose();
     _composeFocus.dispose();
     _allTransfers -= _transfers;
     _transfers = 0;
     _attemptCheck?.cancel();
+    _uploadCheck?.cancel();
     _generation++;
     _stopLoginTimers();
     _stopHeartbeat();
     _session?.close();
-    _client?.close();
+    // Once the half of a file that was on its way is gone from the server.
+    if (uploading) {
+      final client = _client;
+      _attachments.tidied().whenComplete(() => client?.close());
+    } else {
+      _client?.close();
+    }
     _controller.dispose();
     _focus.dispose();
     super.dispose();
@@ -1516,10 +1567,6 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
 
   Future<void> _send({required bool enter}) async {
     final text = _compose.text.replaceAll('\r\n', '\n');
-    if (!_attachments.isEmpty && _attachments.error == null) {
-      _snack('A file is still on its way to the server. Send once its path is in the message.', seconds: 4);
-      return;
-    }
     if (_session == null) {
       // The text stays, to send once connected.
       if (_status == _Status.closed) {
@@ -1528,6 +1575,10 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
       } else {
         _snack('Not connected yet');
       }
+      return;
+    }
+    if (!_attachments.isEmpty && _attachments.error == null) {
+      _snack('A file is still on its way to the server. Send once its path is in the message.', seconds: 4);
       return;
     }
     if (text.isNotEmpty) {
@@ -1559,6 +1610,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
   // ------------------------------------------------------------ attachments
 
   Future<void> _attach({required bool picture}) async {
+    PickedCopies.hold();
     try {
       final files = await FilePicker.pickFiles(
         type: picture ? FileType.image : FileType.any,
@@ -1568,6 +1620,8 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
       if (mounted) _attachments.add(files);
     } catch (e) {
       _snack('Could not open the file picker: $e');
+    } finally {
+      PickedCopies.release();
     }
   }
 
@@ -1584,6 +1638,8 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
         '${after.startsWith(' ') || after.startsWith('\n') ? '' : ' '}';
     final selection = !v.selection.isValid
         ? TextSelection.collapsed(offset: before.length + piece.length)
+        : !v.selection.isCollapsed && v.selection.end == at
+        ? v.selection // selected text stays as it is: the path is behind it
         : TextSelection(
             baseOffset: v.selection.baseOffset + (v.selection.baseOffset >= at ? piece.length : 0),
             extentOffset: v.selection.extentOffset + (v.selection.extentOffset >= at ? piece.length : 0),
