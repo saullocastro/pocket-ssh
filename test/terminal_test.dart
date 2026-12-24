@@ -3228,6 +3228,212 @@ void main() {
     await closeHome(tester, sessions);
   }, skip: python == null);
 
+  // ------------------------------------------------------------------- copy
+
+  /// What the app puts on the clipboard from now on; asking it for what is
+  /// there gives a secret.
+  List<String> clipboard(WidgetTester tester) {
+    final copied = <String>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') copied.add((call.arguments as Map)['text'] as String);
+      if (call.method == 'Clipboard.getData') return {'text': 'my secret'};
+      return null;
+    });
+    addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, null));
+    return copied;
+  }
+
+  /// The middle of a cell on screen.
+  Offset cellAt(WidgetTester tester, int x, int y) {
+    final render = tester.state<TerminalViewState>(find.byType(TerminalView).hitTestable()).renderTerminal;
+    return render.localToGlobal(render.getOffset(CellOffset(x, y)) + render.cellSize.center(Offset.zero));
+  }
+
+  /// A long press at one cell, dragged on to another.
+  Future<void> select(WidgetTester tester, (int, int) from, (int, int) to) async {
+    final g = await tester.startGesture(cellAt(tester, from.$1, from.$2));
+    await tester.pump(const Duration(milliseconds: 600));
+    await g.moveTo(cellAt(tester, to.$1, to.$2));
+    await tester.pump();
+    expect(find.text('Copy'), findsNothing, reason: 'not under the finger');
+    await g.up();
+    await tester.pump();
+  }
+
+  final copy = find.widgetWithText(TextButton, 'Copy');
+
+  testWidgets('selected text is copied with a button next to it', (tester) async {
+    final copied = clipboard(tester);
+    await Store.saveHosts([hostFor('mouse')]);
+    final sessions = await home(tester);
+    final s = await openSession(tester, sessions, 'mouse');
+    final t = terminalOf(s);
+    t.write('\x1b[2J\x1b[2;1Hfirst\x1b[1Cline here\x1b[3;1Hsecond line\x1b[30;1Hfar below');
+    await tester.pump();
+    final before = sent('mouse');
+
+    await select(tester, (1, 1), (8, 2));
+    expect(copied, isEmpty);
+    expect(tester.getRect(copy).top, greaterThan(cellAt(tester, 0, 3).dy), reason: 'not over the text');
+    await tester.tap(copy);
+    await tester.pump();
+    expect(copied, ['first line here\nsecond line']);
+    expect(find.text('Copied: first line here second line'), findsOneWidget);
+    await tester.pump();
+    expect(copy, findsNothing);
+
+    // Further down: the button is above it.
+    await select(tester, (1, 29), (6, 29));
+    expect(tester.getRect(copy).bottom, lessThan(cellAt(tester, 0, 20).dy));
+    // The program draws over it: what was selected is copied all the same.
+    t.write('\x1b[30;1Hall new!!');
+    await tester.pump();
+    expect(tester.widget<TouchTerminal>(terminal()).controller.selection, isNull, reason: 'no mark on other text');
+    // Something elsewhere on the screen doesn't matter.
+    t.write('\x1b[5;1Hspinner');
+    await tester.pump();
+    await tester.tap(copy);
+    await tester.pump();
+    expect(copied.last, 'far below');
+
+    // The mark stays while the program draws elsewhere.
+    await select(tester, (1, 1), (1, 1));
+    t.write('\x1b[5;1Hspinner 2');
+    await tester.pump();
+    expect(tester.widget<TouchTerminal>(terminal()).controller.selection, isNotNull);
+    // A tap beside puts it away, and is no click for the program.
+    await tester.tapAt(cellAt(tester, 5, 15));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(copy, findsNothing);
+    // Also once the mark is gone.
+    await select(tester, (1, 1), (1, 1));
+    t.write('\x1b[2;1Hxxxxxxx');
+    await tester.pump();
+    expect(copy, findsOneWidget);
+    await tester.tapAt(cellAt(tester, 5, 15));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(copy, findsNothing);
+    // And so does the cross. Nothing but blanks is nothing.
+    await select(tester, (1, 2), (1, 2));
+    await tester.tap(find.byTooltip('Deselect'));
+    await tester.pump();
+    expect(copy, findsNothing);
+    for (final to in [(6, 20), (1, 20)]) {
+      await select(tester, (1, 20), to);
+      expect(copy, findsNothing);
+    }
+    // From one blank to another, past the ends of the rows.
+    t.write('\x1b[2J\x1b[11;3Hone two\x1b[12;1Hthree');
+    await tester.pump();
+    await select(tester, (1, 10), (25, 11));
+    expect(tester.state<TouchTerminalState>(terminal()).selected, ' one two\nthree');
+    await tester.tap(find.byTooltip('Deselect'));
+    await tester.pump();
+    await select(tester, (25, 11), (4, 10));
+    expect(tester.state<TouchTerminalState>(terminal()).selected, 'one two\nthree');
+    await tester.tap(find.byTooltip('Deselect'));
+    await tester.pump();
+    expect(copied.length, 2);
+    await settle(tester);
+    expect(sent('mouse'), before, reason: 'nothing of this reached the program');
+
+    // The menu copies too.
+    t.write('\x1b[3;1Hsecond line');
+    await tester.pump();
+    await select(tester, (1, 2), (1, 2));
+    await tester.tap(find.byTooltip('More').hitTestable());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Copy selection'));
+    await tester.pumpAndSettle();
+    expect(copied.last, 'second');
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('text copied in zellij, tmux or vim is on the clipboard, for the session on screen only', (tester) async {
+    final copied = clipboard(tester);
+    await Store.saveHosts([hostFor('mouse'), hostFor('shell')]);
+    final sessions = await home(tester);
+    final s = await openSession(tester, sessions, 'mouse');
+    final t = terminalOf(s);
+    String osc(String text) => '\x1b]52;c;${base64.encode(utf8.encode(text))}\x1b\\';
+    t.write(osc('from zellij'));
+    await tester.pump();
+    expect(copied, ['from zellij']);
+    expect(find.text('Copied: from zellij'), findsOneWidget);
+
+    // Nothing selected there, and a question for what is on the clipboard.
+    final before = sent('mouse');
+    t.write('\x1b]52;c;\x1b\\\x1b]52;c;?\x1b\\\x1b]52;c;?\x07');
+    await settle(tester);
+    expect(copied, ['from zellij']);
+    expect(sent('mouse'), before, reason: 'the clipboard never leaves the phone');
+
+    // The word that a double tap selected here as well.
+    t.write('\x1b[2J\x1b[2;1Hsame other');
+    await tester.pump();
+    await select(tester, (1, 1), (1, 1));
+    t.write(osc('same'));
+    await tester.pump();
+    expect(copy, findsNothing);
+    await select(tester, (6, 1), (6, 1));
+    t.write(osc('something else'));
+    await tester.pump();
+    expect(copy, findsOneWidget);
+    expect(copied, ['from zellij', 'same', 'something else']);
+
+    await openSession(tester, sessions, 'shell');
+    t.write(osc('in the background'));
+    await tester.pump();
+    s.show();
+    await tester.pump();
+    await goAway(tester);
+    t.write(osc('with the app away'));
+    await comeBack(tester);
+    expect(copied.length, 3);
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('a double tap selects a word here, and clicks twice for zellij to do so', (tester) async {
+    final copied = clipboard(tester);
+    await open(tester, 'mouse');
+    final t = tester.state<TerminalScreenState>(find.byType(TerminalScreen)).terminal;
+    t.write('\x1b[2J\x1b[2;1Hupper\x1b[30;1Hlower word');
+    await tester.pump();
+    for (final (y, word) in [(29, 'lower'), (1, 'upper')]) {
+      final before = sent('mouse').length;
+      for (var i = 0; i < 2; i++) {
+        await tester.tapAt(cellAt(tester, 2, y));
+        await tester.pump(const Duration(milliseconds: 80));
+      }
+      await settle(tester);
+      expect(sent('mouse').substring(before), '\x1b[<0;3;${y + 1}M\x1b[<0;3;${y + 1}m' * 2);
+      expect((tester.getRect(copy).top - cellAt(tester, 2, y).dy).abs(), greaterThan(200), reason: 'not over it');
+      await tester.tap(copy);
+      await tester.pump();
+      expect(copied.last, word);
+      await tester.pump(const Duration(seconds: 1));
+    }
+    await close(tester);
+  }, skip: python == null);
+
+  testWidgets('a text the phone cannot copy is said, and stays selected', (tester) async {
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') throw PlatformException(code: 'TransactionTooLarge');
+      return null;
+    });
+    addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, null));
+    await open(tester, 'mouse');
+    tester.state<TerminalScreenState>(find.byType(TerminalScreen)).terminal.write('\x1b[2J\x1b[2;1Hword');
+    await tester.pump();
+    await select(tester, (1, 1), (1, 1));
+    await tester.tap(copy);
+    await tester.pump();
+    await tester.pump();
+    expect(find.textContaining('could not copy'), findsOneWidget);
+    expect(copy, findsOneWidget);
+    await close(tester);
+  }, skip: python == null);
+
   // ------------------------------------------------------------------ links
 
   testWidgets('links in the terminal open in the browser, or are copied', (tester) async {

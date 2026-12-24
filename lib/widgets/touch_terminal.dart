@@ -6,6 +6,7 @@ import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:xterm/xterm.dart';
 
+import '../services/copied_text.dart';
 import '../theme.dart';
 
 /// Space around the terminal's text, inside its black background.
@@ -282,6 +283,8 @@ class OnlyWhenScrollablePhysics extends ScrollPhysics {
 ///   screen is narrower, and one finger pans sideways. Sideways and up-down
 ///   swipes are told apart by their first movement, as in any list inside
 ///   a pager, so the two don't fight.
+/// * Text selected by a long press (dragging on selects more) or a double
+///   tap can be copied with a button that comes up next to it.
 /// * A scroll bar (which can be dragged) shows where you are in the
 ///   scrollback, and a button jumps back to the end.
 ///
@@ -302,6 +305,7 @@ class TouchTerminal extends StatefulWidget {
     this.suggestions = false,
     this.onPlainTap,
     this.onUnscrollableSwipe,
+    this.onCopy,
   });
 
   final Terminal terminal;
@@ -331,6 +335,9 @@ class TouchTerminal extends StatefulWidget {
   /// mouse off), so the swipe does nothing.
   final VoidCallback? onUnscrollableSwipe;
 
+  /// The user copies the text selected.
+  final ValueChanged<String>? onCopy;
+
   @override
   State<TouchTerminal> createState() => TouchTerminalState();
 }
@@ -352,12 +359,73 @@ class TouchTerminalState extends State<TouchTerminal> {
   bool _swiped = false;
   Timer? _longPress;
 
+  /// A tap would only put away the text selected.
+  bool _deselect = false;
+
   // Two fingers: a pinch.
   double? _span0;
   double _font0 = 14;
   bool _pinching = false;
   double _scale = 1;
   Offset _focal = Offset.zero;
+
+  /// The text selected, as it was then: a program may draw something else
+  /// in its place, or move it, before it is copied.
+  String? get selected => _selected;
+  String? _selected;
+  bool _marked = false;
+  bool _unmarking = false;
+
+  /// The bar to copy it is at the top, as the text is further down.
+  bool _copyAtTop = false;
+
+  void _onSelection() {
+    final range = widget.controller.selection;
+    if (range == null) {
+      if (!_unmarking && _selected != null) setState(() => _selected = null);
+      return;
+    }
+    _marked = true;
+    final text = textOf(widget.terminal.buffer, range);
+    setState(() {
+      _selected = text.trim().isEmpty ? null : text;
+      _placeCopyBar();
+    });
+    _uncoverCopyBar(); // a double tap selects after the finger is up
+  }
+
+  /// Puts away a message that would cover the bar: "Copied", from just
+  /// before.
+  void _uncoverCopyBar() {
+    if (_pointers.isEmpty && _selected != null) ScaffoldMessenger.maybeOf(context)?.removeCurrentSnackBar();
+  }
+
+  /// The program drew something: if that changed what is marked, the mark
+  /// goes, as it would be on other text than is copied.
+  void _onDrawn() {
+    if (_selected == null || !_marked || _pointers.isNotEmpty) return;
+    final range = widget.controller.selection;
+    if (range != null && textOf(widget.terminal.buffer, range) == _selected) return;
+    _marked = false;
+    _unmarking = true;
+    widget.controller.clearSelection();
+    _unmarking = false;
+  }
+
+  /// Nothing is selected any more.
+  void clearSelected() {
+    widget.controller.clearSelection();
+    if (_selected != null) setState(() => _selected = null);
+  }
+
+  void _placeCopyBar() {
+    final range = widget.controller.selection;
+    final render = widget.viewKey.currentState?.renderTerminal;
+    if (range == null || render == null) return;
+    final n = range.normalized;
+    final middle = (render.getOffset(n.begin).dy + render.getOffset(n.end).dy + _cell.height) / 2;
+    _copyAtTop = middle > render.size.height / 2;
+  }
 
   /// The scroll behaviour below this widget. Made here, not in [build], so
   /// that a rebuild (Ctrl, the keyboard, a pinch, the width) hands the
@@ -370,6 +438,8 @@ class TouchTerminalState extends State<TouchTerminal> {
   void initState() {
     super.initState();
     _vertical.addListener(_updateJump);
+    widget.controller.addListener(_onSelection);
+    widget.terminal.addListener(_onDrawn);
   }
 
   @override
@@ -388,6 +458,8 @@ class TouchTerminalState extends State<TouchTerminal> {
   @override
   void dispose() {
     _longPress?.cancel();
+    widget.controller.removeListener(_onSelection);
+    widget.terminal.removeListener(_onDrawn);
     _vertical.dispose();
     _horizontal.dispose();
     super.dispose();
@@ -451,11 +523,12 @@ class TouchTerminalState extends State<TouchTerminal> {
       _swiped = false;
       // Touching a list that is still flinging only stops it, and a tap
       // that clears a selection is just that.
-      _tap = _scrolling.isEmpty && widget.controller.selection == null;
+      _tap = _scrolling.isEmpty && widget.controller.selection == null && _selected == null;
+      _deselect = _selected != null;
       _longPress?.cancel();
-      _longPress = Timer(kLongPressTimeout, () => _tap = false);
+      _longPress = Timer(kLongPressTimeout, () => _tap = _deselect = false);
     } else {
-      _tap = false;
+      _tap = _deselect = false;
       if (_pointers.length == 2) {
         _span0 = _span();
         _font0 = widget.fontSize;
@@ -471,7 +544,7 @@ class TouchTerminalState extends State<TouchTerminal> {
       if (start == null) return;
       final d = e.localPosition - start;
       if (d.distance <= kTouchSlop) return;
-      _tap = false;
+      _tap = _deselect = false;
       if (!_swiped && d.dy.abs() > d.dx.abs()) {
         _swiped = true;
         final t = widget.terminal;
@@ -498,6 +571,8 @@ class TouchTerminalState extends State<TouchTerminal> {
         (e.localPosition - start).distance <= kTouchSlop;
     _pointers.remove(e.pointer);
     if (tap) _click(e.position);
+    if (e is PointerUpEvent && _deselect && _pointers.isEmpty) clearSelected();
+    if (_pointers.isEmpty && _selected != null) setState(_uncoverCopyBar); // the bar shows now
     if (_pointers.length < 2) {
       if (_pinching) _endPinch();
       _span0 = null;
@@ -631,6 +706,11 @@ class TouchTerminalState extends State<TouchTerminal> {
               ),
             ),
           ),
+        if (_selected case final text? when _pointers.isEmpty)
+          Align(
+            alignment: _copyAtTop ? Alignment.topCenter : Alignment.bottomCenter,
+            child: _CopyBar(text, onCopy: () => widget.onCopy?.call(text), onClose: clearSelected),
+          ),
         if (_showJump && !_pinching)
           Positioned(
             right: 12,
@@ -648,6 +728,55 @@ class TouchTerminalState extends State<TouchTerminal> {
       ],
     );
   }
+}
+
+/// Offers to copy the text selected.
+class _CopyBar extends StatelessWidget {
+  const _CopyBar(this.text, {required this.onCopy, required this.onClose});
+
+  final String text;
+  final VoidCallback onCopy;
+  final VoidCallback onClose;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        // At the right is the button that jumps to the end.
+        padding: const EdgeInsets.symmetric(horizontal: 64, vertical: 8),
+        child: Material(
+          color: TerminalColors.bar,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(24),
+            side: const BorderSide(color: TerminalColors.accent),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const SizedBox(width: 16),
+              Flexible(
+                child: Text(
+                  beginningOf(text, most: 60),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: Colors.white70),
+                ),
+              ),
+              TextButton.icon(
+                style: TextButton.styleFrom(foregroundColor: Colors.white, minimumSize: const Size(48, 48)),
+                icon: const Icon(Icons.content_copy, size: 18),
+                label: const Text('Copy'),
+                onPressed: onCopy,
+              ),
+              IconButton(
+                tooltip: 'Deselect',
+                color: Colors.white70,
+                constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                icon: const Icon(Icons.close, size: 18),
+                onPressed: onClose,
+              ),
+            ],
+          ),
+        ),
+      );
 }
 
 class _Badge extends StatelessWidget {

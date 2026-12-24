@@ -13,6 +13,7 @@ import 'package:xterm/xterm.dart';
 
 import '../models/host.dart';
 import '../services/attachments.dart';
+import '../services/copied_text.dart';
 import '../services/links.dart';
 import '../services/remote_files.dart';
 import '../services/sessions.dart';
@@ -225,6 +226,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     _terminal.addListener(_lookForPassword);
     _terminal.onPrivateOSC = (code, args) {
       if (code == '8') _hiddenLinks.add(args);
+      if (code == '52') _programCopies(args);
     };
     _terminal.onResize = (w, ht, pw, ph) {
       try {
@@ -1839,14 +1841,36 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
   }
 
   Future<void> _copy() async {
-    final selection = _controller.selection;
-    if (selection == null) {
-      _snack('Long-press the text to select it first');
+    final text = _touchKey.currentState?.selected;
+    if (text == null) {
+      _snack('Long-press the text to select it first. Drag on for more.', seconds: 4);
       return;
     }
-    await Clipboard.setData(ClipboardData(text: _terminal.buffer.getText(selection)));
-    _controller.clearSelection();
-    _snack('Copied');
+    if (await _toClipboard(text)) _touchKey.currentState?.clearSelected();
+  }
+
+  /// Something was selected in a program on the server (zellij, tmux, vim),
+  /// which leaves the copying to the terminal. Only for the session the user
+  /// is looking at, and always said: the next paste may be of this text.
+  void _programCopies(List<String> args) {
+    if (!widget.active || !_visible) return;
+    final text = copiedByProgram(args);
+    if (text == null) return;
+    _toClipboard(text);
+    // The same double tap also selected the word here.
+    if (_touchKey.currentState?.selected?.trim() == text.trim()) _touchKey.currentState?.clearSelected();
+  }
+
+  Future<bool> _toClipboard(String text) async {
+    try {
+      await Clipboard.setData(ClipboardData(text: text));
+      _snack('Copied: ${beginningOf(text)}');
+      return true;
+    } catch (_) {
+      // Android takes about a megabyte.
+      _snack('The phone could not copy this. Is it very long?', seconds: 4);
+      return false;
+    }
   }
 
   // --------------------------------------------------------------- dialogs
@@ -2323,6 +2347,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
                   suggestions: _suggestions && !_atPassword,
                   onPlainTap: _onPlainTap,
                   onUnscrollableSwipe: _onUnscrollableSwipe,
+                  onCopy: (_) => _copy(),
                 ),
               ),
               Column(
