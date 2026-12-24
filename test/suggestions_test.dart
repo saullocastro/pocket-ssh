@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
@@ -149,7 +150,9 @@ void main() {
     keyboard(t, ' ');
     expect(out.toString(), 'ab\x7f\x7f\x7f');
     expect(told(t)['text'], '  ');
+    t.testTextInput.log.clear();
     keyboard(t, ' ');
+    expect(told(t)['text'], '  ');
     keyboard(t, '  c', from: 2);
     expect(out.toString(), 'ab\x7f\x7f\x7f\x7fc');
     // All of it gone at once is not a backspace more than was typed.
@@ -206,6 +209,40 @@ void main() {
     expect(out.toString(), ' xyz');
   });
 
+  testWidgets('a busy app gets letters late, and still none twice', (t) async {
+    await open(t);
+    keyboard(t, '  please check', from: 9);
+    // The system is told that the text is forgotten, and doesn't answer yet.
+    final heard = Completer<ByteData?>();
+    final messenger = t.binding.defaultBinaryMessenger;
+    messenger.setMockMessageHandler(SystemChannels.textInput.name, (_) => heard.future);
+    view.currentState!.forgetTyped();
+    out.clear();
+    await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 250)));
+    keyboard(t, '  please check i', from: 15);
+    keyboard(t, '  please check it', from: 15);
+    expect(out.toString(), ' it');
+    heard.complete(SystemChannels.textInput.codec.encodeSuccessEnvelope(null));
+    await t.pump();
+    await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 250)));
+    out.clear();
+    keyboard(t, '  please check it');
+    expect(out.toString(), 'please check it', reason: 'dictated again');
+    t.testTextInput.register();
+  });
+
+  testWidgets('whole words are told from keys typed', (t) async {
+    await open(t);
+    final words = <(String, bool)>[];
+    terminal.onOutput = (s) => words.add((s, view.currentState!.typingWord));
+    keyboard(t, '  h', from: 2);
+    keyboard(t, '  ', from: 2);
+    keyboard(t, '  hel', from: 2);
+    keyboard(t, '  has ');
+    expect(words, [('h', false), ('\x7f', false), ('hel', true), ('\x7f', true), ('\x7f', true), ('as ', true)]);
+    expect(view.currentState!.typingWord, isFalse);
+  });
+
   testWidgets('forgotten while a letter is being sent', (t) async {
     await open(t);
     terminal.onOutput = (s) {
@@ -235,12 +272,18 @@ void main() {
     keyboard(t, '  hello');
     view.currentState!.closeKeyboard();
     await t.pump();
+    t.testTextInput.log.clear();
+    await t.sendKeyEvent(LogicalKeyboardKey.backspace); // of a real keyboard
+    view.currentState!.forgetTyped();
+    expect(t.testTextInput.log, isEmpty, reason: 'it could be another text field\'s keyboard now');
     view.currentState!.requestKeyboard();
     await t.pump();
     expect(told(t)['text'], '  ');
     out.clear();
     keyboard(t, '  hello');
     expect(out.toString(), 'hello', reason: 'typed anew');
+    keyboard(t, '  hell');
+    expect(out.toString(), 'hello\x7f');
   });
 
   testWidgets('a long text is forgotten between two words', (t) async {
@@ -312,11 +355,78 @@ void main() {
       '│ Password: ',
       'Wachtwoord: ',
       'Enter PIN: ',
+      '[sudo] password for me: ****',
+      'Password: •••',
+      "Password for 'https://me@example.com': ",
+      'Verification code: ',
+      'Password for me@host? ',
+      'Enter your password? ',
+      '密码 password：',
     ]) {
       expect(isPasswordPrompt(s), isTrue, reason: s);
     }
-    for (final s in [r'$ ', r'$ passwd', 'Password: x', '> change the password', 'shipping: ', '']) {
+    for (final s in [r'$ ', r'$ passwd', 'Password: x', '> change the password', '> did you change the password? ', 'Password: **x', 'shipping: ', '']) {
       expect(isPasswordPrompt(s), isFalse, reason: s);
     }
+  });
+
+  group('a prompt that takes more than one row', () {
+    const prompt = "Enter passphrase for key '/home/me/.ssh/id_ed25519': ";
+    Terminal at(int columns) => Terminal()..resize(columns, 12);
+
+    /// As zellij does: a pane from [left] on, [width] wide within borders,
+    /// each row put in its place.
+    void pane(Terminal t, String text, int left, int width) {
+      final rows = [for (var i = 0; i < text.length; i += width) text.substring(i, min(i + width, text.length))];
+      for (var i = 0; i < rows.length; i++) {
+        t.write('\x1b[${i + 2};${left}H│${rows[i].padRight(width)}│');
+      }
+      t.write('\x1b[${rows.length + 1};${left + 1 + rows.last.length}H');
+    }
+
+    test('wrapped by the terminal', () {
+      for (var columns = 12; columns < 70; columns++) {
+        for (final p in [prompt, prompt.trimRight()]) {
+          final t = at(columns)..write('\$ ssh-add\r\n$p');
+          expect(textBeforeCursor(t.buffer).trimRight(), endsWith(prompt.trimRight()), reason: '$columns columns');
+          expect(isPasswordPrompt(textBeforeCursor(t.buffer)), isTrue);
+        }
+      }
+    });
+
+    test('in a pane of zellij', () {
+      final t = at(60);
+      pane(t, 'a password is asked for here: '.padRight(100, 'x'), 1, 20);
+      pane(t, prompt, 23, 25);
+      expect(textBeforeCursor(t.buffer), endsWith(prompt));
+      pane(t, '\$ '.padRight(75), 23, 25);
+      t.write('\x1b[2;26H');
+      expect(textBeforeCursor(t.buffer), '\$ ');
+    });
+
+    test('what is above it is no part of it', () {
+      final t = at(60)..write('The password is asked for next.\r\nName: ');
+      expect(textBeforeCursor(t.buffer), 'Name: ');
+      expect(isPasswordPrompt(textBeforeCursor(t.buffer)), isFalse);
+    });
+
+    test('at the edges', () {
+      expect(textBeforeCursor(at(1).buffer), '');
+      expect(textBeforeCursor(at(60).buffer), '');
+      final t = at(20)..write('x' * 20);
+      expect(textBeforeCursor(t.buffer), 'x' * 20);
+    });
+  });
+
+  test('the wheel is told from a click', () {
+    for (final mode in MouseReportMode.values) {
+      for (final (code, wheel) in [(0, false), (2, false), (64, true), (65, true), (80, true)]) {
+        final report = mouseReport(code, const CellOffset(3, 4), mode);
+        if (report != null && isMouseReport(report)) expect(isWheelReport(report), wheel, reason: '$mode $code');
+      }
+    }
+    expect(isWheelReport('a'), isFalse);
+    expect(isWheelReport('\x1b[M'), isFalse);
+    expect(isWheelReport('\x1b[<'), isFalse);
   });
 }

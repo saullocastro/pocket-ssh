@@ -122,7 +122,8 @@ class CustomTextEditState extends State<CustomTextEdit> with TextInputClient {
 
   void setEditingState(TextEditingValue value) {
     _currentEditingState = value;
-    _connection?.setEditingState(value);
+    // Pocket SSH: not once it is closed, or it could reach another text field.
+    if (hasInputConnection) _connection!.setEditingState(value);
   }
 
   void setEditableRect(Rect rect, Rect caretRect) {
@@ -248,10 +249,19 @@ class CustomTextEditState extends State<CustomTextEdit> with TextInputClient {
   /// [forgetTyped] was asked for while [_typing].
   bool _forgetAfter = false;
 
-  /// The keyboard's text when it was last forgotten, and since when.
-  /// Letters typed before the keyboard hears of it still come after it.
+  /// The keyboard's text when it was last forgotten. Letters typed before
+  /// the keyboard hears of it still come after it.
   String? _forgotten;
-  final _sinceForgotten = Stopwatch();
+  int _forgets = 0;
+
+  /// Runs from when the system had heard that it is forgotten: the keyboard,
+  /// an app of its own, hears it a moment later.
+  final _sinceHeard = Stopwatch();
+
+  /// What is being sent is more than one key typed: a whole word, or one in
+  /// place of another.
+  bool get typingWord => _typingWord;
+  bool _typingWord = false;
 
   /// More than the keyboard needs to know to suggest the next word.
   static const _maxTyped = 400;
@@ -268,10 +278,19 @@ class CustomTextEditState extends State<CustomTextEdit> with TextInputClient {
     }
     if (!widget.suggestions || _currentEditingState.text == _initEditingState.text) return;
     _forgotten = _currentEditingState.text;
-    _sinceForgotten
-      ..reset()
-      ..start();
-    setEditingState(_initEditingState);
+    final n = ++_forgets;
+    _sinceHeard
+      ..stop()
+      ..reset();
+    _currentEditingState = _initEditingState;
+    if (!hasInputConnection) return;
+    // As the connection's setEditingState, but that doesn't tell when it is
+    // done, and with a busy app that can take any time.
+    SystemChannels.textInput
+        .invokeMethod<void>('TextInput.setEditingState', _initEditingState.toJSON())
+        .then((_) {
+      if (n == _forgets) _sinceHeard.start();
+    }, onError: (_) {});
   }
 
   void _mirror(TextEditingValue value) {
@@ -281,7 +300,7 @@ class CustomTextEditState extends State<CustomTextEdit> with TextInputClient {
     final forgotten = _forgotten;
     var late = false;
     if (forgotten != null) {
-      if (_sinceForgotten.elapsedMilliseconds > 200) {
+      if (_sinceHeard.elapsedMilliseconds > 200) {
         _forgotten = null;
       } else {
         // Typed onto the forgotten text?
@@ -299,6 +318,7 @@ class CustomTextEditState extends State<CustomTextEdit> with TextInputClient {
     if (late) _forgotten = text;
 
     _typing = true;
+    _typingWord = change.size > 1;
     _forgetAfter = false;
     try {
       for (var i = 0; i < change.deleted; i++) {
@@ -306,7 +326,7 @@ class CustomTextEditState extends State<CustomTextEdit> with TextInputClient {
       }
       if (change.inserted.isNotEmpty) widget.onInsert(change.inserted);
     } finally {
-      _typing = false;
+      _typing = _typingWord = false;
     }
     if (late) return;
 

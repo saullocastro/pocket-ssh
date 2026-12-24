@@ -336,6 +336,9 @@ class TerminalViewState extends State<TerminalView> {
     _customTextEditKey.currentState?.forgetTyped(evenTyping: evenTyping);
   }
 
+  /// Pocket SSH: see [CustomTextEditState.typingWord].
+  bool get typingWord => _customTextEditKey.currentState?.typingWord ?? false;
+
   void closeKeyboard() {
     _customTextEditKey.currentState?.closeKeyboard();
   }

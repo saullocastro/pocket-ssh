@@ -157,13 +157,17 @@ def add_keyboard():
 
 def floating():
     """The app must know that it closes, though that frees no room."""
+    adb("shell", "am force-stop " + APP)  # and its keyboard, so that first
     for do in ("enable", "set"):
         print(adb("shell", "ime %s %s/.FloatingKeyboard" % (do, APP)))
-    adb("shell", "am force-stop " + APP)
     adb("logcat", "-c")
     adb("shell", "am start -W -n %s/.MainActivity" % APP)
-    expect("a keyboard that floats is there", told, "true 0.0")
-    time.sleep(3)
+    expect("a keyboard is there", lambda: told().split()[0], "true")
+    time.sleep(5)
+    used = adb("shell", "settings get secure default_input_method")
+    if not used.endswith(".FloatingKeyboard"):
+        fail("another keyboard is used: " + used)
+    expect("it floats", told, "true 0.0")
     shot("5-floating")
     adb("shell", "uiautomator dump --windows /sdcard/w.xml", check=False)
     key = re.search(r'text="hide me"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', adb("shell", "cat /sdcard/w.xml"), re.I)

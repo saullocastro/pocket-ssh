@@ -1810,6 +1810,16 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
     expect(find.byTooltip('Hide keyboard'), findsOneWidget);
 
+    // It took room before it was made to float: that is not closing it.
+    tester.view.viewInsets = const FakeViewPadding(bottom: 600);
+    addTearDown(tester.view.resetViewInsets);
+    await tester.pumpAndSettle();
+    tester.view.viewInsets = FakeViewPadding.zero;
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Hide keyboard'), findsOneWidget);
+    expect(tester.testTextInput.hasAnyClients, isTrue);
+
     // Its own key hides it.
     await android(false);
     await tester.pump(const Duration(milliseconds: 400));
@@ -1883,6 +1893,18 @@ void main() {
     await settle(tester);
     expect(sent('shell'), 'cd ind\tsrc \x03ls\rl');
 
+    // Alt waits for a key, and is not for a word that takes one's place.
+    await later();
+    keyboard('  l helo', from: 4);
+    await tester.tap(find.text('Alt'));
+    await tester.pump();
+    tester.testTextInput.log.clear();
+    keyboard('  l hello ');
+    expect(tester.testTextInput.log, isEmpty, reason: 'the words are still those on the line');
+    keyboard('  l hello b', from: 10);
+    await settle(tester);
+    expect(sent('shell'), 'cd ind\tsrc \x03ls\rl helo\x7flo \x1bb');
+
     // Turned off in the menu, and it stays off.
     await tester.tap(find.byTooltip('More'));
     await tester.pumpAndSettle();
@@ -1895,6 +1917,26 @@ void main() {
     await tester.tap(find.byTooltip('Show keyboard'));
     await tester.pumpAndSettle();
     expect(config()['enableSuggestions'], isFalse);
+    await close(tester);
+  }, skip: python == null);
+
+  testWidgets('a tap in another pane ends the word, the wheel doesn\'t', (tester) async {
+    String keyboardText() => (tester.testTextInput.log.lastWhere((c) => c.method == 'TextInput.setEditingState').arguments as Map)['text'] as String;
+    await open(tester, 'mouse');
+    await tester.tap(find.byTooltip('Show keyboard'));
+    await tester.pumpAndSettle();
+    tester.testTextInput.enterText('  fix the bug');
+    await settle(tester);
+    tester.testTextInput.log.clear();
+    await tester.drag(terminal(), const Offset(0, 200));
+    await settle(tester);
+    expect(sent('mouse'), contains('\x1b[<64;'));
+    expect(tester.testTextInput.log.where((c) => c.method == 'TextInput.setEditingState'), isEmpty);
+    await tester.tapAt(tester.getCenter(terminal()));
+    await tester.pump(const Duration(milliseconds: 500));
+    await settle(tester);
+    expect(sent('mouse'), contains('\x1b[<0;'));
+    expect(keyboardText(), '  ');
     await close(tester);
   }, skip: python == null);
 
@@ -1929,6 +1971,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(config()['enableSuggestions'], isFalse);
     expect(tester.testTextInput.isVisible, isTrue, reason: 'the keyboard stays');
+    t.write('*');
+    await tester.pumpAndSettle();
+    expect(config()['enableSuggestions'], isFalse, reason: 'nor from its second letter on');
     t.write('\r\n\$ ');
     await tester.pumpAndSettle();
     expect(config()['enableSuggestions'], isTrue);

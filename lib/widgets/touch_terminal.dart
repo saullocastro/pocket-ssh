@@ -44,16 +44,59 @@ double terminalWidth({required int columns, required double available, required 
   return math.max(available, columns * cell.width + terminalPadding.horizontal + 0.5);
 }
 
-/// Whether [line], the text before the cursor, asks for a password. What is
+const _secret = r'(password|passphrase|passcode|passwort|kennwort|wachtwoord|senha|contraseña|mot de passe|'
+    r'verification code|one-time|\bPIN\b|\bOTP\b|\btoken\b|\bsecret\b|\bapi key\b)';
+
+/// Asks with a colon at the end, or starts with the word and asks with a
+/// question mark. What is typed may show as asterisks or dots.
+final _passwordPrompt = RegExp('($_secret.*[:：]|^\\W*((enter|your|the|new|current|old) )*$_secret.*[?？])\\s*[*•●∙·]*\\s*\$', caseSensitive: false);
+
+/// Whether [text], what is before the cursor, asks for a password. What is
 /// typed there doesn't show, so it must not show in the keyboard's
 /// suggestions either.
-bool isPasswordPrompt(String line) => RegExp(
-      r'(password|passphrase|passcode|passwort|kennwort|wachtwoord|senha|contraseña|mot de passe|\bPIN\b)[^:]*: *$',
-      caseSensitive: false,
-    ).hasMatch(line);
+bool isPasswordPrompt(String text) => _passwordPrompt.hasMatch(text);
+
+/// The text before the cursor, with that of the rows above that it goes on
+/// from: a long prompt takes more than one on a phone. Within a pane of
+/// zellij or tmux, which break the rows themselves, that is between its
+/// borders.
+String textBeforeCursor(Buffer buffer) {
+  bool border(int c) => c == 0x2502 || c == 0x2503 || c == 0x2551; // │ ┃ ║
+  bool blank(int c) => c == 0 || c == 0x20;
+  final lines = buffer.lines;
+  final y = buffer.absoluteCursorY;
+  final row = lines[y];
+  var x = math.min(buffer.cursorX, row.length);
+  // The cursor stays on the last letter of a full row.
+  if (x == row.length - 1 && !blank(row.getCodePoint(x))) x++;
+  var left = x;
+  while (left > 0 && !border(row.getCodePoint(left - 1))) {
+    left--;
+  }
+  var right = x;
+  while (right < row.length && !border(row.getCodePoint(right))) {
+    right++;
+  }
+  var text = row.getText(left, x);
+  for (var above = y - 1; above >= math.max(0, y - 4) && right - left > 1; above--) {
+    final line = lines[above];
+    // Full to its end, but for the space that may be there or a wide letter
+    // that didn't fit.
+    if (line.length < right || blank(line.getCodePoint(right - 1)) && blank(line.getCodePoint(right - 2))) break;
+    text = line.getText(left, right) + text;
+  }
+  return text;
+}
 
 /// Whether [data], about to go to the server, is a mouse report.
 bool isMouseReport(String data) => data.startsWith('\x1b[<') || data.startsWith('\x1b[M');
+
+/// Whether [data] is a mouse report of the wheel, not of a button.
+bool isWheelReport(String data) {
+  if (data.startsWith('\x1b[M')) return data.length > 3 && (data.codeUnitAt(3) - 32) & 64 != 0;
+  final button = RegExp(r'^\x1b\[<(\d+);').firstMatch(data);
+  return button != null && int.parse(button[1]!) & 64 != 0;
+}
 
 /// Whether [data] is the terminal answering a program's query by itself:
 /// device attributes (ESC [ ? … c), cursor position (ESC [ row ; col R),

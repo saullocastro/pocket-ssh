@@ -267,10 +267,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     });
   }
 
-  bool get _asksForPassword {
-    final buffer = _terminal.buffer;
-    return isPasswordPrompt(buffer.currentLine.getText(0, buffer.cursorX));
-  }
+  bool get _asksForPassword => isPasswordPrompt(textBeforeCursor(_terminal.buffer));
 
   void _setFontSize(double size) {
     setState(() => _fontSize = size.clamp(minFontSize, maxFontSize).toDouble());
@@ -557,7 +554,8 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
 
   void _onKeyboardGone() {
     // Not while something covers the terminal: that has its own keyboard.
-    if (!mounted || _bottomInset > 0 || !_onTop) return;
+    // Nor when it only takes no room any more, because it now floats.
+    if (!mounted || _bottomInset > 0 || SoftKeyboard.visible.value || !_onTop) return;
     if (_softKeyboard) setState(() => _softKeyboard = false);
     if (_composeFocus.hasFocus) {
       _composeFocus.unfocus();
@@ -1308,11 +1306,13 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
 
   void _onInput(String data) {
     // The keyboard completes and replaces words from what it typed: any
-    // other input to the program ends that word. So does a typed letter that
-    // became a key with Ctrl or Alt, a line break, or one that goes nowhere.
-    if (!isMouseReport(data) && !isAutomaticReply(data)) {
+    // other input to the program ends that word: a click can go to another
+    // pane of zellij, but the wheel only scrolls. So does a typed letter
+    // that becomes a key with Ctrl or Alt, or a line break.
+    final word = _viewKey.currentState?.typingWord ?? false; // Ctrl and Alt wait for a key
+    if (!isWheelReport(data) && !isAutomaticReply(data)) {
       _viewKey.currentState?.forgetTyped(
-        evenTyping: _status != _Status.connected || _ctrl || _alt || data.contains(RegExp(r'[\r\n]')),
+        evenTyping: (_ctrl || _alt) && !word || data.contains(RegExp(r'[\r\n]')),
       );
     }
     if (_status != _Status.connected) {
@@ -1324,7 +1324,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     if (session == null) return;
     // Mouse clicks, wheel events and pastes go as they are: sticky Ctrl and
     // Alt wait for a key.
-    if (!isTerminalReport(data)) {
+    if (!isTerminalReport(data) && !word) {
       if (_ctrl) data = _applyCtrl(data);
       if (_alt) data = '\x1b$data';
       if (_ctrl || _alt) {

@@ -17,7 +17,7 @@ class _Check extends StatefulWidget {
   State<_Check> createState() => _CheckState();
 }
 
-class _CheckState extends State<_Check> {
+class _CheckState extends State<_Check> with WidgetsBindingObserver {
   final _terminal = Terminal();
   final _controller = TerminalController();
   final _view = GlobalKey<TerminalViewState>();
@@ -32,8 +32,8 @@ class _CheckState extends State<_Check> {
       debugPrint('PHONE SENT ${jsonEncode(data)}');
       _terminal.write(data.replaceAll('\x7f', '\b \b').replaceAll('\r', '\r\n> '));
     };
-    void told() => debugPrint('PHONE KEYBOARD ${SoftKeyboard.visible.value} ${View.of(context).viewInsets.bottom}');
-    SoftKeyboard.visible.addListener(told);
+    WidgetsBinding.instance.addObserver(this);
+    SoftKeyboard.visible.addListener(didChangeMetrics);
     _terminal.write('> ');
     // Android ignores it until the window has the focus, so until it is there.
     Timer.periodic(const Duration(seconds: 2), (timer) {
@@ -42,6 +42,10 @@ class _CheckState extends State<_Check> {
       _view.currentState?.requestKeyboard();
     });
   }
+
+  @override
+  void didChangeMetrics() =>
+      debugPrint('PHONE KEYBOARD ${SoftKeyboard.visible.value} ${View.of(context).viewInsets.bottom}');
 
   @override
   Widget build(BuildContext context) => Scaffold(
