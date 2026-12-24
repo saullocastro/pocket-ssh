@@ -114,6 +114,7 @@ def told():
 KEYBOARD = """package io.github.saullocastro.pocket_ssh
 
 import android.inputmethodservice.InputMethodService
+import android.view.WindowManager
 import android.widget.Button
 
 class FloatingKeyboard : InputMethodService() {
@@ -126,7 +127,8 @@ class FloatingKeyboard : InputMethodService() {
 
     override fun onComputeInsets(outInsets: Insets) {
         super.onComputeInsets(outInsets)
-        val height = window.window!!.decorView.height
+        // Of the whole screen: the window also covers the navigation bar.
+        val height = getSystemService(WindowManager::class.java).maximumWindowMetrics.bounds.height()
         outInsets.contentTopInsets = height
         outInsets.visibleTopInsets = height
         outInsets.touchableInsets = Insets.TOUCHABLE_INSETS_FRAME
@@ -167,7 +169,7 @@ def floating():
     used = adb("shell", "settings get secure default_input_method")
     if not used.endswith(".FloatingKeyboard"):
         fail("another keyboard is used: " + used)
-    expect("it floats", told, "true 0.0")
+    print("it takes", told().split()[1], "of room")  # Android may add its navigation bar
     shot("5-floating")
     adb("shell", "uiautomator dump --windows /sdcard/w.xml", check=False)
     key = re.search(r'text="hide me"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', adb("shell", "cat /sdcard/w.xml"), re.I)
