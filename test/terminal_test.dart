@@ -3356,35 +3356,46 @@ void main() {
     await settle(tester);
     expect(sent('mouse').length, before.length + 20, reason: 'nothing else of this reached the program');
 
-    // The menu copies too.
-    t.write('\x1b[3;1Hsecond line');
-    await tester.pump();
-    await select(tester, (1, 2), (1, 2));
-    await tester.tap(find.byTooltip('More').hitTestable());
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Copy selection'));
-    await tester.pumpAndSettle();
-    expect(copied.last, 'second');
-
-    // Rows broken for want of room are joined; the menu has them as shown.
-    t.write('\x1b[2J\x1b[3;1H  some words that go on in\x1b[4;1H  the next row');
-    await tester.pump();
-    for (final (what, text) in [
-      ('Copy selection', 'some words that go on in the next row'),
-      ('Copy with line breaks as shown', 'some words that go on in\n  the next row'),
+    // The menu's Copy does the same as the bar's, also for rows broken for
+    // want of room, and if the keyboard opened in between.
+    final inMenu = find.widgetWithText(PopupMenuItem<String>, 'Copy');
+    for (final (screen, to, text) in [
+      ('\x1b[2J\x1b[3;1Hsecond line', (1, 2), 'second'),
+      ('\x1b[2J\x1b[3;1H  some words that go on in\x1b[4;1H  the next row', (12, 3), 'some words that go on in the next row'),
     ]) {
-      await select(tester, (3, 2), (12, 3));
-      // Something new elsewhere on the screen: the mark stays.
-      t.write('\x1b[15;1Hworking');
-      await tester.pump();
-      await tester.pump();
-      expect(tester.widget<TouchTerminal>(terminal()).controller.selection, isNotNull);
-      await tester.tap(find.byTooltip('More').hitTestable());
-      await tester.pumpAndSettle();
-      await tester.tap(find.text(what));
-      await tester.pumpAndSettle();
-      expect(copied.last, text);
+      for (final keyboard in [false, true]) {
+        for (final menu in [false, true]) {
+          t.write(screen);
+          await tester.pump();
+          await select(tester, (3, 2), to);
+          // Something new elsewhere on the screen: the mark stays.
+          t.write('\x1b[15;1Hworking');
+          await tester.pump();
+          await tester.pump();
+          expect(tester.widget<TouchTerminal>(terminal()).controller.selection, isNotNull);
+          if (keyboard) {
+            tester.view.viewInsets = const FakeViewPadding(bottom: 600);
+            await tester.pumpAndSettle();
+          }
+          copied.add('');
+          if (menu) {
+            await tester.tap(find.byTooltip('More').hitTestable());
+            await tester.pumpAndSettle();
+            await tester.tap(inMenu);
+          } else {
+            await tester.tap(copy);
+          }
+          await tester.pumpAndSettle();
+          expect(copied.last, text, reason: 'keyboard $keyboard, menu $menu');
+          expect(find.textContaining('Copied: '), findsOneWidget);
+          expect(copy, findsNothing);
+          expect(tester.widget<TouchTerminal>(terminal()).controller.selection, isNull);
+          tester.view.viewInsets = FakeViewPadding.zero;
+          await tester.pumpAndSettle();
+        }
+      }
     }
+    expect(find.textContaining('as shown'), findsNothing);
     t.write('\x1b[2J\x1b[3;1Hsecond line');
     await tester.pump();
 

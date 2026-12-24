@@ -2,6 +2,11 @@
 
 Newest first. Each `## X.Y.Z (date)` section becomes the notes of the GitHub Release for `vX.Y.Z`.
 
+## 1.7.3 (2026-12-24)
+
+- **One way of copying.** *Copy* in the ⋮ menu (it was called *Copy selection*) does the same as *Copy* beside the selected text. *Copy with line breaks as shown* is gone.
+- Copied text: a long `//` or `--` comment that was broken to fit the screen is more often joined again, while code below a comment stays apart in more cases, and so does a command that starts with `./`.
+
 ## 1.7.2 (2026-12-24)
 
 - **Copied text has the line breaks of the text, not of the screen.** Claude Code breaks its answers into rows that fit the screen, and copying kept those breaks. A row that seems to have ended only because the next word had no room is now joined with the next one, also within a list, a command or a long link, and the margin before the rows is left out. Paragraphs, the points of a list, code, tables, lists of files and commands one below the other are meant to stay apart. The screen doesn't say why a row ended, so the app goes by how the rows end and begin, and is now and then wrong: look over a command before you run it. *Copy with line breaks as shown* in the ⋮ menu copies the rows just as they are.

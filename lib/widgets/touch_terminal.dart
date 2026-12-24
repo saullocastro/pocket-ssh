@@ -376,8 +376,8 @@ class TouchTerminalState extends State<TouchTerminal> {
   String? get selected => _selected;
   String? _selected;
 
-  /// The same, with the rows as they were on screen.
-  String? get selectedAsShown => _asShown;
+  /// The same, with the rows as they were on screen, to tell whether they
+  /// have changed since.
   String? _asShown;
   bool _marked = false;
   bool _unmarking = false;

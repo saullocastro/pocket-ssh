@@ -173,7 +173,8 @@ class _Row {
   bool _apart(_Row next, {required bool broken}) {
     // The end of a statement, or of a row that says itself that it goes on.
     if (r';{}\'.contains(text[end - 1])) return true;
-    if (words.contains(' # ') || _comment.hasMatch(words)) return true;
+    if (words.contains(' # ')) return true;
+    if (_comment.hasMatch(words) && (!next._isProse || _notComment.hasMatch(next.words))) return true;
     if (!_isProse && (_statement.hasMatch(next.words) || next.firstWord == words.split(' ').first)) return true;
     if (words.contains(';') && _closing.hasMatch(next.words)) return true;
     if (_entry.hasMatch(words) && _entry.hasMatch(next.words)) return true;
@@ -206,8 +207,11 @@ final _prose = RegExp(r"""^["'“‘(]?[\p{L}\p{M}\d\u200b，。、；：！？�
 /// `x = 1`, `a.b[0] += 2`, `call(…`, `.call(…`.
 final _statement = RegExp(r'^\.{0,2}(?:[\w.$]+(?:\[[^\]]*\])? (?:[-+*/|&:]?=|=>|->) |(?:[A-Za-z_$][\w$]*\.)*[A-Za-z_$][\w$]*\()');
 
-final _slash = RegExp(r'^\.?/');
-final _comment = RegExp(r'^(?://|--) ');
+final _slash = RegExp(r'^/');
+final _comment = RegExp(r'^(?:///?|--) |[;,{})] // ');
+
+/// Below a comment: `SELECT …`, `…;`, `… // …`, `public static …`.
+final _notComment = RegExp(r'^[A-Z]{2,}\b|;$| // |^(?:public|private|protected|static|final|const|export|import|return) ');
 final _option = RegExp(r'^--?[A-Za-z]');
 final _closing = RegExp(r'^(?:done|fi|esac)(?:$|[ ;|])');
 final _argument = RegExp(r'^\w+=');

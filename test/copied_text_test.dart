@@ -232,6 +232,12 @@ void main() {
       'value = object_pairs_hook(pairs, of, things)\nvalue += 1',
       '.where((s) => s.isNotEmpty && s.length > 12)\n.join(x)',
       '// move a file from one location to another\nawait moveFile("file.txt", "renamed.txt");',
+      '/// Whether the screen of it should stay lit\nbool screenShouldStayOn({',
+      'closeAll(); // needed on some older phones\nfinal a = await something;',
+      '// tell it that this is not to be kept any\ngive back the old value;',
+      '-- the old rows are not needed any longer so\nDROP TABLE runs',
+      '// Only what the other classes have to know of\npublic static final int',
+      'red, // used for all of the errors there are\ngreen, // used for the rest',
       '-- Remove all the rows that are too old now\nDELETE FROM runs WHERE year < 2020;',
       // YAML and settings
       'image: registry.example.org/web:latest\nrestart: unless-stopped',
@@ -244,6 +250,7 @@ void main() {
       'build_it --all --now # goes to /usr/local/bin\nsomething else',
       'sudo apt-get update && sudo apt-get upgrade\nsudo apt-get install python3-venv',
       'cd /srv/work/project/analysis/2026/cylinder\npytest -x',
+      'cd /srv/work/project/analysis/2026/cylinders_x\n./configure --prefix=/opt',
       'poetry run some_tool --with an_argument -x\npoetry build',
       'for f in *.csv; do run_it "\$f" out/of/there\ndone',
       'curl -X POST \\\nhttps://api.example.org/v1/items/create',
@@ -290,6 +297,11 @@ void main() {
         expect(copied(rows(columns, [for (final p in parts) '  $p'].join('\n')), 0, 0, columns, parts.length - 1), all, reason: '$columns');
       }
     }
+  });
+
+  test('a comment that goes on', () {
+    expect(copied(rows(48, '  // setting depth:Infinity tells it to keep on\n  walking for ever'), 0, 0, 48, 1),
+        '// setting depth:Infinity tells it to keep on walking for ever');
   });
 
   test('the name of a function in prose', () {

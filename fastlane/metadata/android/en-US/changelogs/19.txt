@@ -1,0 +1,2 @@
+• Copy in the ⋮ menu does the same as Copy beside the selected text. "Copy with line breaks as shown" is gone.
+• Copied text: long comments in code that were broken to fit the screen are more often joined again, and code below a comment stays apart in more cases.

@@ -26,7 +26,7 @@ One Flutter codebase, no ads, no accounts, no tracking: everything stays on your
 - **Compose bar** for writing to command-line agents such as Claude Code. It's a normal text box with autocorrect and voice dictation. A multi-line message goes in as one paste, followed by Enter. Hold the send button to insert the text without Enter. The paperclip attaches a photo or a file: it is uploaded, and its path put in the message. A message you haven't sent is still there after the phone closed the app.
 - The phone **vibrates on the terminal bell**, for example when an agent is waiting for you.
 - **Links**: *Links…* in the ⋮ menu lists the web addresses in the terminal, to open or copy, also those broken over several lines.
-- **Copy and paste**: long-press to select (drag on for more) and tap *Copy*. Lines that Claude Code broke only to fit the screen are mostly joined again; *Copy with line breaks as shown* in the ⋮ menu keeps them. What you select in zellij or tmux goes to the phone's clipboard too (and in vim, if it is set up to copy through the terminal, OSC 52).
+- **Copy and paste**: long-press to select (drag on for more) and tap *Copy*. Lines that Claude Code broke only to fit the screen are mostly joined again. What you select in zellij or tmux goes to the phone's clipboard too (and in vim, if it is set up to copy through the terminal, OSC 52).
 - A font size and terminal width remembered for each host.
 - Secrets are kept in the **iOS Keychain** and, on Android, encrypted with a key held in the **Android Keystore**.
 
