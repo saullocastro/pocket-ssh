@@ -12,6 +12,7 @@ import 'package:pocket_ssh/screens/home_screen.dart';
 import 'package:pocket_ssh/screens/sftp_screen.dart';
 import 'package:pocket_ssh/screens/terminal_screen.dart';
 import 'package:pocket_ssh/services/sessions.dart';
+import 'package:pocket_ssh/services/soft_keyboard.dart';
 import 'package:pocket_ssh/services/store.dart';
 import 'package:pocket_ssh/theme.dart';
 import 'package:pocket_ssh/widgets/touch_terminal.dart';
@@ -1784,6 +1785,236 @@ void main() {
     await tester.tapAt(tester.getCenter(terminal()));
     await tester.pumpAndSettle();
     expect(keyboardCalls(tester), isEmpty, reason: 'and a tap does not bring it back');
+    await close(tester);
+  }, skip: python == null);
+
+  testWidgets('the button follows a floating keyboard, which takes no room', (tester) async {
+    Future<void> android(bool visible) async {
+      await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+          SoftKeyboard.channel.name, SoftKeyboard.channel.codec.encodeMethodCall(MethodCall('visible', visible)), (_) {});
+      await tester.pump();
+    }
+
+    await open(tester, 'shell');
+    addTearDown(() => android(false));
+    await tester.tap(find.byTooltip('Show keyboard'));
+    await tester.pumpAndSettle();
+    await android(true);
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.byTooltip('Hide keyboard'), findsOneWidget);
+
+    // It is changed for another keyboard: gone for a moment only.
+    await android(false);
+    await tester.pump(const Duration(milliseconds: 100));
+    await android(true);
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.byTooltip('Hide keyboard'), findsOneWidget);
+
+    // It took room before it was made to float: that is not closing it.
+    tester.view.viewInsets = const FakeViewPadding(bottom: 600);
+    addTearDown(tester.view.resetViewInsets);
+    await tester.pumpAndSettle();
+    tester.view.viewInsets = FakeViewPadding.zero;
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Hide keyboard'), findsOneWidget);
+    expect(tester.testTextInput.hasAnyClients, isTrue);
+
+    // Its own key hides it.
+    await android(false);
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Show keyboard'), findsOneWidget);
+    expect(tester.testTextInput.hasAnyClients, isFalse);
+
+    // One that goes just before it is asked for again doesn't take it away.
+    await tester.tap(find.byTooltip('Show keyboard'));
+    await tester.pumpAndSettle();
+    await android(true);
+    await tester.tap(find.byTooltip('Hide keyboard'));
+    await tester.pump();
+    await android(false);
+    await tester.tap(find.byTooltip('Show keyboard'));
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Hide keyboard'), findsOneWidget);
+
+    // A menu that covers it closes it only for as long.
+    await android(true);
+    await tester.tap(find.byTooltip('More'));
+    await tester.pumpAndSettle();
+    await android(false);
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.tapAt(const Offset(20, 300));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Hide keyboard'), findsOneWidget);
+    await close(tester);
+  }, skip: python == null);
+
+  testWidgets('the keyboard suggests words, and a key from the keys row doesn\'t overtake or repeat them', (tester) async {
+    Map<dynamic, dynamic> config() =>
+        (tester.testTextInput.log.lastWhere((c) => c.method == 'TextInput.setClient').arguments as List)[1] as Map;
+    void keyboard(String text, {int? from}) => tester.testTextInput.updateEditingValue(TextEditingValue(
+          text: text,
+          selection: TextSelection.collapsed(offset: text.length),
+          composing: from == null ? TextRange.empty : TextRange(start: from, end: text.length),
+        ));
+    // Longer than letters may still come in for the forgotten word.
+    Future<void> later() => tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 250)));
+
+    await open(tester, 'shell');
+    await tester.tap(find.byTooltip('Show keyboard'));
+    await tester.pumpAndSettle();
+    expect(config()['enableSuggestions'], isTrue);
+
+    keyboard('  cd ind', from: 5); // in the middle of a word
+    await tester.tap(find.text('Tab'));
+    await settle(tester);
+    expect(sent('shell'), 'cd ind\t');
+    await later();
+    keyboard('  sr', from: 2);
+    keyboard('  src ');
+    await settle(tester);
+    expect(sent('shell'), 'cd ind\tsrc ', reason: 'nothing of the word before Tab comes again');
+
+    // Ctrl takes the first letter, and that is no letter on the line.
+    await tester.tap(find.text('Ctrl'));
+    await tester.pump();
+    keyboard('  src c', from: 6);
+    await settle(tester);
+    expect(sent('shell'), 'cd ind\tsrc \x03');
+    await later();
+    keyboard('  ls', from: 2);
+    await tester.testTextInput.receiveAction(TextInputAction.newline);
+    await settle(tester);
+    expect(sent('shell'), 'cd ind\tsrc \x03ls\r');
+    await later();
+    keyboard('  l');
+    await settle(tester);
+    expect(sent('shell'), 'cd ind\tsrc \x03ls\rl');
+
+    // Alt or Ctrl after a word: the keyboard starts anew, with no space to
+    // add. They wait for a key: a whole word is none.
+    for (final (key, code) in [('Alt', '\x1bb'), ('Ctrl', '\x02')]) {
+      await later();
+      keyboard('  hello');
+      await settle(tester);
+      final before = sent('shell');
+      expect(before, endsWith('hello'));
+      await tester.tap(find.text(key));
+      await tester.pump();
+      expect((tester.testTextInput.log.lastWhere((c) => c.method == 'TextInput.setEditingState').arguments as Map)['text'], '  ');
+      await later();
+      tester.testTextInput.log.clear();
+      keyboard('  please ');
+      expect(tester.testTextInput.log, isEmpty, reason: 'the word is still the one on the line');
+      keyboard('  please b', from: 9);
+      await settle(tester);
+      expect(sent('shell'), '${before}please $code');
+    }
+
+    // Turned off in the menu, and it stays off.
+    await tester.tap(find.byTooltip('More'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Word suggestions'));
+    await tester.pumpAndSettle();
+    expect(storage['pref_suggestions'], 'false');
+    expect(config()['enableSuggestions'], isFalse);
+    await close(tester);
+    await open(tester, 'shell');
+    await tester.tap(find.byTooltip('Show keyboard'));
+    await tester.pumpAndSettle();
+    expect(config()['enableSuggestions'], isFalse);
+    await close(tester);
+  }, skip: python == null);
+
+  testWidgets('a tap in another pane ends the word, the wheel doesn\'t', (tester) async {
+    String keyboardText() => (tester.testTextInput.log.lastWhere((c) => c.method == 'TextInput.setEditingState').arguments as Map)['text'] as String;
+    await open(tester, 'mouse');
+    await tester.tap(find.byTooltip('Show keyboard'));
+    await tester.pumpAndSettle();
+    tester.testTextInput.enterText('  fix the bug');
+    await settle(tester);
+    tester.testTextInput.log.clear();
+    await tester.drag(terminal(), const Offset(0, 200));
+    await settle(tester);
+    expect(sent('mouse'), contains('\x1b[<64;'));
+    expect(tester.testTextInput.log.where((c) => c.method == 'TextInput.setEditingState'), isEmpty);
+    await tester.tapAt(tester.getCenter(terminal()));
+    await tester.pump(const Duration(milliseconds: 500));
+    await settle(tester);
+    expect(sent('mouse'), contains('\x1b[<0;'));
+    expect(keyboardText(), '  ');
+    await close(tester);
+  }, skip: python == null);
+
+  testWidgets('a new connection starts with no word begun before the drop', (tester) async {
+    final p = await proxy(tester);
+    final sessions = await home(tester);
+    final s = await throughProxy(tester, sessions, p.port);
+    await tester.tap(find.byTooltip('Show keyboard').hitTestable());
+    await tester.pumpAndSettle();
+    tester.testTextInput.enterText('  hel');
+    await settle(tester, rounds: 2);
+    String keyboardText() => (tester.testTextInput.log.lastWhere((c) => c.method == 'TextInput.setEditingState').arguments as Map)['text'] as String;
+    tester.testTextInput.log.removeWhere((c) => c.method == 'TextInput.setEditingState');
+    p.drop();
+    await overTime(tester, () => s.status == SessionStatus.reconnecting);
+    await overTime(tester, () => s.status == SessionStatus.connected);
+    expect(s.status, SessionStatus.connected);
+    expect(find.byTooltip('Hide keyboard').hitTestable(), findsOneWidget, reason: 'the keyboard stayed open');
+    expect(keyboardText(), '  ', reason: 'the new shell never got "hel"');
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('no suggestions while a password is asked for', (tester) async {
+    Map<dynamic, dynamic> config() =>
+        (tester.testTextInput.log.lastWhere((c) => c.method == 'TextInput.setClient').arguments as List)[1] as Map;
+    await open(tester, 'wide');
+    await tester.tap(find.byTooltip('Show keyboard'));
+    await tester.pumpAndSettle();
+    expect(config()['enableSuggestions'], isTrue);
+    final t = tester.widget<TouchTerminal>(terminal()).terminal;
+    t.write('sudo true\r\n[sudo] password for me: ');
+    await tester.pumpAndSettle();
+    expect(config()['enableSuggestions'], isFalse);
+    expect(tester.testTextInput.isVisible, isTrue, reason: 'the keyboard stays');
+    t.write('*');
+    await tester.pumpAndSettle();
+    expect(config()['enableSuggestions'], isFalse, reason: 'nor from its second letter on');
+    // Half of what zellij draws, and then the rest.
+    int attached() => tester.testTextInput.log.where((c) => c.method == 'TextInput.setClient').length;
+    final before = attached();
+    for (var i = 0; i < 3; i++) {
+      t.write('\x1b7\x1b[1;1Hstatus');
+      await tester.pump(const Duration(milliseconds: 300));
+      t.write('\x1b8');
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(attached(), before);
+    t.write('\r\n\$ ');
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pump();
+    expect(config()['enableSuggestions'], isTrue);
+    // Not while the user goes on typing.
+    t.write('Password: ');
+    await tester.pumpAndSettle();
+    expect(config()['enableSuggestions'], isFalse);
+    t.write('\r\n\$ ');
+    for (var i = 0; i < 3; i++) {
+      await tester.pump(const Duration(milliseconds: 400));
+      tester.testTextInput.enterText('  l');
+    }
+    expect(config()['enableSuggestions'], isFalse);
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pump();
+    expect(config()['enableSuggestions'], isTrue);
+    // A question that the user writes is no prompt.
+    tester.testTextInput.enterText('  about the token: ');
+    t.write('about the token: ');
+    await tester.pumpAndSettle();
+    expect(config()['enableSuggestions'], isTrue);
     await close(tester);
   }, skip: python == null);
 

@@ -43,6 +43,7 @@ class TerminalView extends StatefulWidget {
     this.cursorType = TerminalCursorType.block,
     this.alwaysShowCursor = false,
     this.deleteDetection = false,
+    this.suggestions = false,
     this.shortcuts,
     this.onKeyEvent,
     this.readOnly = false,
@@ -118,6 +119,10 @@ class TerminalView extends StatefulWidget {
   /// emit hardware delete event. Prefered on mobile platforms. [false] by
   /// default.
   final bool deleteDetection;
+
+  /// Pocket SSH: whether the on-screen keyboard may suggest words and take
+  /// swipes. Needs [deleteDetection].
+  final bool suggestions;
 
   /// Shortcuts for this terminal. This has higher priority than input handler
   /// of the terminal If not provided, [defaultTerminalShortcuts] will be used.
@@ -252,7 +257,9 @@ class TerminalViewState extends State<TerminalView> {
         key: _customTextEditKey,
         focusNode: _focusNode,
         autofocus: widget.autofocus,
-        inputType: widget.keyboardType,
+        // Pocket SSH: Android keyboards suggest nothing in an e-mail field.
+        inputType: widget.suggestions ? TextInputType.text : widget.keyboardType,
+        suggestions: widget.suggestions,
         keyboardAppearance: widget.keyboardAppearance,
         deleteDetection: widget.deleteDetection,
         onInsert: _onInsert,
@@ -323,6 +330,17 @@ class TerminalViewState extends State<TerminalView> {
   void requestKeyboard() {
     _customTextEditKey.currentState?.requestKeyboard();
   }
+
+  /// Pocket SSH: see [CustomTextEditState.forgetTyped].
+  void forgetTyped({bool evenTyping = false}) {
+    _customTextEditKey.currentState?.forgetTyped(evenTyping: evenTyping);
+  }
+
+  /// Pocket SSH: see [CustomTextEditState.typedText].
+  String get typedText => _customTextEditKey.currentState?.typedText ?? '';
+
+  /// Pocket SSH: see [CustomTextEditState.typingWord].
+  bool get typingWord => _customTextEditKey.currentState?.typingWord ?? false;
 
   void closeKeyboard() {
     _customTextEditKey.currentState?.closeKeyboard();

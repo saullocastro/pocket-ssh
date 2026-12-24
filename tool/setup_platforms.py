@@ -15,6 +15,32 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 APP_NAME = "Pocket SSH"
 ORG = "io.github.saullocastro"
 
+MAIN_ACTIVITY = """package io.github.saullocastro.pocket_ssh
+
+import android.os.Build
+import android.view.WindowInsets
+import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
+
+class MainActivity : FlutterActivity() {
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        val channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "pocket_ssh/keyboard")
+        var visible = false
+        window.decorView.setOnApplyWindowInsetsListener { view, insets ->
+            val now = insets.isVisible(WindowInsets.Type.ime())
+            if (now != visible) {
+                visible = now
+                channel.invokeMethod("visible", now)
+            }
+            view.onApplyWindowInsets(insets)
+        }
+    }
+}
+"""
+
 
 def main() -> None:
     flutter = shutil.which("flutter")
@@ -84,6 +110,18 @@ def main() -> None:
         )
         gradle.write_text(text, encoding="utf-8")
         print("Patched", gradle.relative_to(ROOT))
+
+    # Android: tell the app when a keyboard comes and goes, also a floating one,
+    # which takes no room (lib/services/soft_keyboard.dart).
+    activity = ROOT / "android/app/src/main/kotlin/io/github/saullocastro/pocket_ssh/MainActivity.kt"
+    text = activity.read_text(encoding="utf-8")
+    if "pocket_ssh/keyboard" not in text:
+        if text.split() != """package io.github.saullocastro.pocket_ssh
+                import io.flutter.embedding.android.FlutterActivity
+                class MainActivity : FlutterActivity()""".split():
+            sys.exit(f"Unexpected {activity.relative_to(ROOT)}: update the keyboard patch in setup_platforms.py")
+        activity.write_text(MAIN_ACTIVITY, encoding="utf-8")
+        print("Patched", activity.relative_to(ROOT))
 
     # iOS: display name, and the message shown when iOS asks for permission to
     # reach devices on the local network (e.g. a server at 192.168.x.x).

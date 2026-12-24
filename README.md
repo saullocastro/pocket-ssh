@@ -11,6 +11,7 @@ One Flutter codebase, no ads, no accounts, no tracking: everything stays on your
 - **Host key checks**: the app asks you to trust a server the first time you connect, and warns you loudly if the server's key changes later (possible man-in-the-middle). You can review and forget trusted keys.
 - **Full terminal** (xterm-256color): works with vim, htop, tmux, nano and mc. You also get colours, mouse support, scrollback, resizing and window titles.
 - **The keyboard only when you want it**: the on-screen keyboard opens and closes with its button in the top bar, never because you tapped or scrolled. A Bluetooth keyboard types into the terminal while it's hidden.
+- **Word suggestions** from the phone's keyboard, in the terminal itself: what you type goes to the server at once, and a word you pick or swipe takes the place of the letters before it. None at the usual password prompts, and *Word suggestions* in the ⋮ menu turns them off (on iPhone, on).
 - **Made for touch**:
   - Swipe through the scrollback, with a scroll bar to drag and a button to jump back to the end.
   - In zellij, tmux or vim with the mouse on, a swipe scrolls the program at the speed of your finger, and a tap clicks (focus a zellij pane or tab).
@@ -27,12 +28,12 @@ One Flutter codebase, no ads, no accounts, no tracking: everything stays on your
 - Copy and paste, and a font size and terminal width remembered for each host.
 - Secrets are kept in the **iOS Keychain** and, on Android, encrypted with a key held in the **Android Keystore**.
 
-Built on [dartssh2](https://pub.dev/packages/dartssh2) (a pure-Dart SSH client) and [xterm.dart](https://github.com/TerminalStudio/xterm.dart) (a copy with four fixes is in `third_party/xterm/`).
+Built on [dartssh2](https://pub.dev/packages/dartssh2) (a pure-Dart SSH client) and [xterm.dart](https://github.com/TerminalStudio/xterm.dart) (a copy with five changes is in `third_party/xterm/`).
 
 ## Get the app
 
 ### Android: ready-made APK
-Download `pocket-ssh.apk` from the [latest release](https://github.com/saullocastro/pocket-ssh/releases/latest) ([direct link](https://github.com/saullocastro/pocket-ssh/releases/latest/download/pocket-ssh.apk)).
+Download `pocket-ssh-X.Y.Z.apk` from the [latest release](https://github.com/saullocastro/pocket-ssh/releases/latest).
 Every push to `main` also builds an APK in GitHub Actions: open **Actions → Build → latest run → Artifacts → pocket-ssh-android**.
 Open the APK on your phone. Android asks you to allow installs from that source.
 Releases from 1.4.0 on are signed with one key, so each new version installs over the previous one and keeps your hosts. An APK from 1.3.1 or earlier was signed with a different, throwaway key each time: uninstall it once before installing 1.4.0 (then add your hosts again).
@@ -41,7 +42,7 @@ Releases from 1.4.0 on are signed with one key, so each new version installs ove
 Apple only allows apps that are signed. These are the free ways to sign it:
 
 1. **With a Mac (free Apple ID)**: build it yourself, as described below, and run it on your iPhone from Xcode. A free Apple ID signs the app for 7 days. After that, run it again from Xcode.
-2. **Without a Mac**: download `pocket-ssh-unsigned.ipa` from the [latest release](https://github.com/saullocastro/pocket-ssh/releases/latest), or run the workflow by hand under **Actions → Build → Run workflow** and take `pocket-ssh-ios-unsigned` from its artifacts. Then sideload it with a tool such as AltStore or Sideloadly, which signs it with your free Apple ID (also 7 days).
+2. **Without a Mac**: download `pocket-ssh-X.Y.Z-unsigned.ipa` from the [latest release](https://github.com/saullocastro/pocket-ssh/releases/latest), or run the workflow by hand under **Actions → Build → Run workflow** and take `pocket-ssh-ios-unsigned` from its artifacts. Then sideload it with a tool such as AltStore or Sideloadly, which signs it with your free Apple ID (also 7 days).
 3. **App Store / TestFlight**: requires an Apple Developer account ($99/year). See *Publishing* below.
 
 ## Build it yourself
@@ -131,7 +132,7 @@ lib/
   widgets/empty_state.dart      what an empty screen shows
   theme.dart                    the app's colours (from the icon)
   version.dart                  version shown in the About dialog
-third_party/xterm/              xterm.dart (terminal emulator) with four fixes, see its README
+third_party/xterm/              xterm.dart (terminal emulator) with five changes, see its README
 tool/setup_platforms.py         creates android/ and ios/, with the icon and signing setup
 tool/make_icon.py               draws the icon and store graphics (assets/icon, fastlane/)
 tool/screenshots/               renders the store screenshots from the real screens
@@ -145,7 +146,7 @@ CHANGELOG.md                    what changed in each version
 
 ### Releasing
 A version bump on `main` is the release. Bump `version:` in `pubspec.yaml`, `lib/version.dart` and `CITATION.cff`, add a `## X.Y.Z (date)` section at the top of `CHANGELOG.md`, and push to `main` (a test checks that these agree).
-CI then builds both apps, creates the tag `vX.Y.Z` and publishes the GitHub Release with `pocket-ssh.apk`, `pocket-ssh-unsigned.ipa` and `SHA256SUMS.txt`. For a new version code, also add `fastlane/metadata/android/en-US/changelogs/<code>.txt` (at most 500 characters).
+CI then builds both apps, creates the tag `vX.Y.Z` and publishes the GitHub Release with `pocket-ssh-X.Y.Z.apk`, `pocket-ssh-X.Y.Z-unsigned.ipa` and `SHA256SUMS.txt`. For a new version code, also add `fastlane/metadata/android/en-US/changelogs/<code>.txt` (at most 500 characters).
 
 The APK is signed with the release key, which lives only in the repository's Actions secrets: `ANDROID_KEYSTORE_BASE64` (the PKCS12 keystore, base64), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`. CI uses the key only for release builds, refuses to release without it, and checks that the APK's certificate matches `tool/release-cert-sha256.txt`. Keep a backup of the key outside GitHub: secrets can't be read back, and without the key, updates can't install over the released app. Other builds (pushes, pull requests, manual runs) sign with a throwaway key, so their APKs don't install over the released app.
 
