@@ -2800,6 +2800,44 @@ void main() {
     await closeHome(tester, sessions);
   }, skip: python == null);
 
+  testWidgets('the note about a message put back is above it, and waits for Files to close', (tester) async {
+    await Store.saveHosts([hostFor('shell')]);
+    await Store.setDraft('h-shell', (text: '', unsent: 'deploy it now', unsure: false));
+    storage['pref_open_sessions'] = '{"ids":["h-shell"],"current":"h-shell"}';
+    var sessions = await home(tester);
+    await until(tester, () => sessions.all.every((s) => s.status == SessionStatus.connected));
+    await tester.pump(const Duration(seconds: 1));
+    final note = find.textContaining('in case it did not arrive');
+    final field = find.widgetWithText(TextField, 'Write a message…').hitTestable();
+    expect(tester.widget<TextField>(field).controller!.text, 'deploy it now');
+    expect(tester.getRect(note).bottom, lessThan(tester.getRect(field).top));
+    await closeHome(tester, sessions);
+
+    final p = await proxy(tester);
+    sessions = await home(tester);
+    final s = sessions.open(Host(id: 'h-px', hostname: '127.0.0.1', port: p.port, username: 'shell', password: 'pw'));
+    await Store.saveHosts([s.host]);
+    await until(tester, () => s.status == SessionStatus.connected);
+    await composeOpen(tester);
+    await tester.runAsync(() => p.mode('stall'));
+    await send(tester, field, 'and this');
+    stateOf(s).openFiles();
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    p.drop();
+    await overTime(tester, () => s.status != SessionStatus.connected, seconds: 5);
+    await overTime(tester, () => false, seconds: 3);
+    expect((await Store.draft('h-px')).unsure, isTrue, reason: 'not seen yet');
+    await tester.runAsync(() => p.mode('ok'));
+    Navigator.of(tester.element(find.byType(SftpScreen))).pop();
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(note, findsOneWidget);
+    await overTime(tester, () => s.status == SessionStatus.connected);
+    expect((await Store.draft('h-px')).unsure, isFalse);
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
   testWidgets('a session disconnected by hand stays so; one the network dropped comes back', (tester) async {
     await Store.saveHosts([hostFor('shell'), hostFor('wide')]);
     var sessions = await home(tester);

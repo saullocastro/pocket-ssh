@@ -289,7 +289,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
           'It is back in the compose bar, in case it did not arrive.';
     }
     _draftChanged();
-    _showNotice();
+    _noticeSoon(); // above the compose bar, once that is there
   }
 
   // ------------------------------------------------------------------ draft
@@ -298,9 +298,19 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
   /// this session is on screen, and kept with the draft until then.
   String? _notice;
 
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _noticeSoon(); // the Files screen, or whatever covered this one, closed
+  }
+
+  void _noticeSoon() {
+    if (_notice != null) WidgetsBinding.instance.addPostFrameCallback((_) => _showNotice());
+  }
+
   void _showNotice() {
     final notice = _notice;
-    if (notice == null || !mounted || !widget.active || !_visible) return;
+    if (notice == null || !mounted || !_onTop || !_visible) return;
     _notice = null;
     _snack(notice, seconds: 6);
     _draftChanged();
