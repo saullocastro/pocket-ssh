@@ -1853,7 +1853,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
   /// which leaves the copying to the terminal. Only for the session the user
   /// is looking at, and always said: the next paste may be of this text.
   void _programCopies(List<String> args) {
-    if (!widget.active || !_visible) return;
+    if (!_onTop || !_visible) return;
     final text = copiedByProgram(args);
     if (text == null) return;
     _toClipboard(text);

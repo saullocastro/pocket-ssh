@@ -27,6 +27,10 @@ void main() {
   test('wide letters', () {
     final t = screen(12, 3, '図表 a\r\n');
     expect(copied(t, 0, 0, 12, 0), '図表 a');
+    // Broken by the terminal in the middle of the second.
+    expect(copied(screen(5, 4, '図表図表a'), 0, 0, 5, 1), '図表図表a');
+    // Not one: a blank row goes on in the next.
+    expect(copied(screen(5, 4, 'abcde\x1b[1;5H fg\x1b[2;1H\x1b[1X'), 0, 0, 5, 1), 'abcd  g');
   });
 
   test("the frame of a pane that fills the screen is not copied; a table's lines are", () {

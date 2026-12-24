@@ -17,6 +17,11 @@ String textOf(Buffer buffer, BufferRange range) {
       if (from < 1) from = 1;
       if (to > line.length - 1) to = line.length - 1;
     }
+    // The second half of a wide letter that ended the row above.
+    if (from == 0 && line.isWrapped && s.line > 0) {
+      final above = buffer.lines[s.line - 1];
+      if (line.getCodePoint(0) == 0 && above.getWidth(above.length - 1) == 2) from = 1;
+    }
     final text = _row(line, from, to);
     // The terminal broke this row for want of room: it goes on in the next.
     final goesOn = i + 1 < rows.length && buffer.lines[rows[i + 1].line].isWrapped;

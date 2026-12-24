@@ -1,4 +1,4 @@
 • Copying works as you would expect: select with a long press or a double tap and tap Copy.
-• What you select in zellij, tmux or vim also reaches the phone's clipboard.
+• What you select in zellij or tmux also reaches the phone's clipboard.
 • Copied text keeps its gaps, and leaves out blanks at the ends of rows and the frame of a zellij pane.
 • The note that a message may have arrived no longer covers it.

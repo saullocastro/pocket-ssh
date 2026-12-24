@@ -2,7 +2,9 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:xterm/xterm.dart';
 
@@ -418,6 +420,18 @@ class TouchTerminalState extends State<TouchTerminal> {
     if (_selected != null) setState(() => _selected = null);
   }
 
+  /// A hardware keyboard's shortcut copies the same text as the bar.
+  KeyEventResult _onKey(FocusNode _, KeyEvent event) {
+    final apple = defaultTargetPlatform == TargetPlatform.iOS || defaultTargetPlatform == TargetPlatform.macOS;
+    final shortcut = apple
+        ? const SingleActivator(LogicalKeyboardKey.keyC, meta: true)
+        : const SingleActivator(LogicalKeyboardKey.keyC, control: true, shift: true);
+    final text = _selected;
+    if (text == null || !shortcut.accepts(event, HardwareKeyboard.instance)) return KeyEventResult.ignored;
+    widget.onCopy?.call(text);
+    return KeyEventResult.handled;
+  }
+
   void _placeCopyBar() {
     final range = widget.controller.selection;
     final render = widget.viewKey.currentState?.renderTerminal;
@@ -572,7 +586,15 @@ class TouchTerminalState extends State<TouchTerminal> {
     _pointers.remove(e.pointer);
     if (tap) _click(e.position);
     if (e is PointerUpEvent && _deselect && _pointers.isEmpty) clearSelected();
-    if (_pointers.isEmpty && _selected != null) setState(_uncoverCopyBar); // the bar shows now
+    if (_pointers.isEmpty) {
+      if (_selected != null) {
+        setState(_uncoverCopyBar); // the bar shows now
+      } else if (widget.controller.selection != null) {
+        // Only blanks, after a press that slid a little: with nothing to
+        // copy, the next tap must not be taken as one to put it away.
+        widget.controller.clearSelection();
+      }
+    }
     if (_pointers.length < 2) {
       if (_pinching) _endPinch();
       _span0 = null;
@@ -651,6 +673,7 @@ class TouchTerminalState extends State<TouchTerminal> {
                   scrollController: _vertical,
                   autofocus: true,
                   hardwareKeyboardOnly: !widget.softKeyboard,
+                  onKeyEvent: _onKey,
                   theme: TerminalThemes.defaultTheme,
                   textStyle: TerminalStyle(fontSize: widget.fontSize),
                   padding: terminalPadding,
@@ -740,8 +763,11 @@ class _CopyBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Padding(
-        // At the right is the button that jumps to the end.
-        padding: const EdgeInsets.symmetric(horizontal: 64, vertical: 8),
+        // At the right is the button that jumps to the end: beside this bar
+        // or, on a small screen or with large letters, below it.
+        padding: MediaQuery.sizeOf(context).width / MediaQuery.textScalerOf(context).scale(1) < 300
+            ? const EdgeInsets.fromLTRB(8, 8, 8, 68)
+            : const EdgeInsets.symmetric(horizontal: 64, vertical: 8),
         child: Material(
           color: TerminalColors.bar,
           shape: RoundedRectangleBorder(

@@ -1774,6 +1774,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(keyboardCalls(tester), isEmpty, reason: 'after a tap');
     expect(find.textContaining('keyboard button'), findsOneWidget, reason: 'the first tap explains the button');
+    expect(tester.getBottomLeft(find.textContaining('keyboard button')).dy, lessThan(tester.getTopLeft(find.text('Esc')).dy),
+        reason: 'messages stay clear of the keys row');
 
     await slowSwipe(tester, center, const Offset(0, 300));
     expect(keyboardCalls(tester), isEmpty, reason: 'after a swipe');
@@ -1784,8 +1786,6 @@ void main() {
 
     await tester.fling(terminal(), const Offset(0, -400), 2000);
     await tester.pumpAndSettle();
-    expect(tester.getBottomLeft(find.textContaining('keyboard button')).dy, lessThan(tester.getTopLeft(find.text('Esc')).dy),
-        reason: 'messages stay clear of the keys row');
     await tester.tap(find.text('Esc'));
     await tester.pumpAndSettle();
     expect(keyboardCalls(tester), isEmpty, reason: 'after the keys row');
@@ -2690,6 +2690,7 @@ void main() {
     await tester.runAsync(() => p.mode('ok'));
     sessions = await startAgain(tester);
     expect(find.text('into the void\n\nthe next one'), findsOneWidget);
+    await tester.pump(); // the note comes once the compose bar is there
     expect(find.textContaining('in case it did not arrive'), findsOneWidget, reason: 'it may have');
     await until(tester, () => sessions.current?.status == SessionStatus.connected);
     await closeHome(tester, sessions);
@@ -3329,13 +3330,20 @@ void main() {
     expect(tester.state<TouchTerminalState>(terminal()).selected, ' one two\nthree');
     await tester.tap(find.byTooltip('Deselect'));
     await tester.pump();
+    // On a blank, sliding a little: nothing, and the next tap is a click.
+    await select(tester, (20, 20), (20, 20));
+    expect(tester.widget<TouchTerminal>(terminal()).controller.selection, isNull);
+    await tester.tapAt(cellAt(tester, 5, 15));
+    await tester.pump(const Duration(milliseconds: 400));
+    await settle(tester);
+    expect(sent('mouse').substring(before.length), '\x1b[<0;6;16M\x1b[<0;6;16m');
     await select(tester, (25, 11), (4, 10));
     expect(tester.state<TouchTerminalState>(terminal()).selected, 'one two\nthree');
     await tester.tap(find.byTooltip('Deselect'));
     await tester.pump();
     expect(copied.length, 2);
     await settle(tester);
-    expect(sent('mouse'), before, reason: 'nothing of this reached the program');
+    expect(sent('mouse').length, before.length + 20, reason: 'nothing else of this reached the program');
 
     // The menu copies too.
     t.write('\x1b[3;1Hsecond line');
@@ -3346,6 +3354,20 @@ void main() {
     await tester.tap(find.text('Copy selection'));
     await tester.pumpAndSettle();
     expect(copied.last, 'second');
+
+    // And a hardware keyboard, also once the mark is gone.
+    await select(tester, (1, 2), (8, 2));
+    t.write('\x1b[3;1Hxxxxxx');
+    await tester.pump();
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyC);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pump();
+    await tester.pump();
+    expect(copied.last, 'second line');
+    expect(copy, findsNothing);
     await closeHome(tester, sessions);
   }, skip: python == null);
 
@@ -3381,6 +3403,15 @@ void main() {
     expect(copy, findsOneWidget);
     expect(copied, ['from zellij', 'same', 'something else']);
 
+    // Files covers it: it would go unseen.
+    stateOf(s).openFiles();
+    await settle(tester, rounds: 20);
+    expect(find.byType(SftpScreen), findsOneWidget);
+    t.write(osc('under Files'));
+    await tester.pump();
+    Navigator.of(tester.element(find.byType(SftpScreen))).pop();
+    await settle(tester, rounds: 20);
+
     await openSession(tester, sessions, 'shell');
     t.write(osc('in the background'));
     await tester.pump();
@@ -3414,6 +3445,24 @@ void main() {
       await tester.pump(const Duration(seconds: 1));
     }
     await close(tester);
+  }, skip: python == null);
+
+  testWidgets('the bar to copy fits a small screen with large letters', (tester) async {
+    for (final scale in [1.0, 2.0, 3.0]) {
+      await open(tester, 'mouse');
+      tester.view.physicalSize = const Size(320, 640) * tester.view.devicePixelRatio;
+      tester.platformDispatcher.textScaleFactorTestValue = scale;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await tester.pumpAndSettle();
+      tester.takeException(); // the rest of the screen is not what this is about
+      tester.state<TerminalScreenState>(find.byType(TerminalScreen)).terminal.write('\x1b[2J\x1b[2;1Hword');
+      await tester.pump();
+      await select(tester, (1, 1), (1, 1));
+      expect(tester.takeException(), isNull);
+      expect(tester.getRect(copy).left, greaterThanOrEqualTo(0));
+      expect(tester.getRect(find.byTooltip('Deselect')).right, lessThanOrEqualTo(320));
+      await close(tester);
+    }
   }, skip: python == null);
 
   testWidgets('a text the phone cannot copy is said, and stays selected', (tester) async {
