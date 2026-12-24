@@ -864,6 +864,17 @@ void main() {
     }
   }
 
+  /// Waits for a login. The app has only [seconds] of the test's clock to
+  /// start it, but the login itself is real, and may take a busy machine longer
+  /// than the moments these last: that is waited for with the clock stopped.
+  Future<void> connected(WidgetTester tester, OpenSession s, {int seconds = 60}) async {
+    await overTime(tester, () => s.status == SessionStatus.connected, seconds: seconds);
+    for (var i = 0; i < 300 && s.status == SessionStatus.connecting; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 30)));
+      await tester.pump();
+    }
+  }
+
   Future<OpenSession> throughProxy(WidgetTester tester, Sessions sessions, int port) async {
     final s = sessions.open(Host(id: 'h-px', hostname: '127.0.0.1', port: port, username: 'shell', password: 'pw'));
     await until(tester, () => s.status == SessionStatus.connected);
@@ -884,7 +895,7 @@ void main() {
     await overTime(tester, () => s.status != SessionStatus.connecting, seconds: 10);
     expect(s.status, SessionStatus.reconnecting, reason: 'still retrying after a cut handshake');
     await tester.runAsync(() => p.mode('ok'));
-    await overTime(tester, () => s.status == SessionStatus.connected);
+    await connected(tester, s);
     expect(s.status, SessionStatus.connected);
     await closeHome(tester, sessions);
   }, skip: python == null);
@@ -903,7 +914,7 @@ void main() {
     expect(find.byTooltip('Reconnect'), findsOneWidget, reason: 'a way to start again');
     await tester.runAsync(() => p.mode('ok'));
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
-    await overTime(tester, () => s.status == SessionStatus.connected, seconds: 10);
+    await connected(tester, s, seconds: 10);
     expect(s.status, SessionStatus.connected, reason: 'Enter gave up the stuck attempt');
 
     // Left alone, a login that never answers is given up after 30 s, and
@@ -914,7 +925,7 @@ void main() {
     await overTime(tester, () => s.status != SessionStatus.connecting, seconds: 40);
     expect(s.status, SessionStatus.reconnecting, reason: 'given up after the login timeout, and retrying');
     await tester.runAsync(() => p.mode('ok'));
-    await overTime(tester, () => s.status == SessionStatus.connected);
+    await connected(tester, s);
     expect(s.status, SessionStatus.connected);
     await closeHome(tester, sessions);
   }, skip: python == null);
@@ -931,7 +942,7 @@ void main() {
     expect(s.status, isNot(SessionStatus.connected), reason: 'the dead connection was noticed');
     expect(screenText(s), contains('The server stopped answering.'));
     await tester.runAsync(() => p.mode('ok'));
-    await overTime(tester, () => s.status == SessionStatus.connected, seconds: 90);
+    await connected(tester, s, seconds: 90);
     expect(s.status, SessionStatus.connected, reason: 'and reconnected');
     await closeHome(tester, sessions);
   }, skip: python == null);
@@ -1033,7 +1044,7 @@ void main() {
     p.drop();
     await overTime(tester, () => s.status != SessionStatus.connected, seconds: 5);
     expect(find.text('first message'), findsNothing, reason: 'answered by the server: not put back');
-    await overTime(tester, () => s.status == SessionStatus.connected, seconds: 10);
+    await connected(tester, s, seconds: 10);
     expect(s.status, SessionStatus.connected);
     // Sent into a connection that had died without a word.
     await tester.runAsync(() => p.mode('freeze'));
@@ -1194,7 +1205,7 @@ void main() {
     await overTime(tester, () => s.status != SessionStatus.connected, seconds: 50);
     expect(s.status, isNot(SessionStatus.connected), reason: 'noticed while on screen');
     await tester.runAsync(() => p.mode('ok'));
-    await overTime(tester, () => s.status == SessionStatus.connected, seconds: 20);
+    await connected(tester, s, seconds: 20);
     expect(s.status, SessionStatus.connected, reason: 'and reconnected without a touch');
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await closeHome(tester, sessions);
@@ -1231,7 +1242,7 @@ void main() {
     expect(screenText(s), contains('Reconnecting in 30 s'), reason: 'they ran while another app had the focus');
     await tester.runAsync(() => p.mode('ok'));
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-    await overTime(tester, () => s.status == SessionStatus.connected, seconds: 10);
+    await connected(tester, s, seconds: 10);
     expect(s.status, SessionStatus.connected, reason: 'focusing the app starts again');
     await closeHome(tester, sessions);
   }, skip: python == null);
@@ -1479,7 +1490,7 @@ void main() {
     // Fixed on the server: the shell now stays.
     s.updateHost(Host(id: 'h-px', hostname: '127.0.0.1', port: p.port, username: 'shell', password: 'pw'));
     await tester.pump();
-    await overTime(tester, () => s.status == SessionStatus.connected, seconds: 20);
+    await connected(tester, s, seconds: 20);
     expect(s.status, SessionStatus.connected);
     await overTime(tester, () => false, seconds: 35); // up for a while
     p.drop();
@@ -1719,7 +1730,7 @@ void main() {
     await tester.pump();
     await overTime(tester, () => s.status == SessionStatus.reconnecting, seconds: 10);
     await tester.runAsync(() => p.mode('ok'));
-    await overTime(tester, () => s.status == SessionStatus.connected);
+    await connected(tester, s);
     expect(s.status, SessionStatus.connected);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
@@ -2025,7 +2036,7 @@ void main() {
     tester.testTextInput.log.removeWhere((c) => c.method == 'TextInput.setEditingState');
     p.drop();
     await overTime(tester, () => s.status == SessionStatus.reconnecting);
-    await overTime(tester, () => s.status == SessionStatus.connected);
+    await connected(tester, s);
     expect(s.status, SessionStatus.connected);
     expect(find.byTooltip('Hide keyboard').hitTestable(), findsOneWidget, reason: 'the keyboard stayed open');
     expect(keyboardText(), '  ', reason: 'the new shell never got "hel"');
@@ -2834,7 +2845,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(seconds: 1));
     expect(note, findsOneWidget);
-    await overTime(tester, () => s.status == SessionStatus.connected);
+    await connected(tester, s);
     expect((await Store.draft('h-px')).unsure, isFalse);
     await closeHome(tester, sessions);
   }, skip: python == null);
