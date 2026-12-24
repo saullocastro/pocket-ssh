@@ -11,6 +11,7 @@ import 'package:xterm/xterm.dart';
 
 import '../models/host.dart';
 import '../services/sessions.dart';
+import '../services/soft_keyboard.dart';
 import '../services/store.dart';
 import '../theme.dart';
 import '../widgets/extra_keys.dart';
@@ -230,6 +231,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     };
     WidgetsBinding.instance.addObserver(this);
     _focus.addListener(_onTerminalFocus);
+    SoftKeyboard.visible.addListener(_onKeyboardVisible);
     _composeFocus.addListener(_onComposeFocus);
     _loadPrefs();
     _connect();
@@ -300,6 +302,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
   void _toggleKeyboard() => _keyboardOpen ? _hideKeyboard() : _showKeyboard();
 
   void _showKeyboard() {
+    _insetTimer?.cancel(); // the one that closed is no matter any more
     setState(() => _softKeyboard = true);
     // The terminal takes keyboard input from the next frame on.
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -540,6 +543,14 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
       // hide key. Wait a moment, as it also dips briefly when it switches
       // from one text box to another.
       _insetTimer?.cancel();
+      _insetTimer = Timer(const Duration(milliseconds: 300), _onKeyboardGone);
+    }
+  }
+
+  /// The same for a keyboard that floats, and so takes no room.
+  void _onKeyboardVisible() {
+    _insetTimer?.cancel();
+    if (!SoftKeyboard.visible.value) {
       _insetTimer = Timer(const Duration(milliseconds: 300), _onKeyboardGone);
     }
   }
@@ -846,6 +857,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     WidgetsBinding.instance.removeObserver(this);
     _retryTimer?.cancel();
     _countdown?.cancel();
+    SoftKeyboard.visible.removeListener(_onKeyboardVisible);
     _insetTimer?.cancel();
     if (_wakelockVotes.remove(this)) _applyWakelock();
     _compose.dispose();

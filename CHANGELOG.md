@@ -2,6 +2,12 @@
 
 Newest first. Each `## X.Y.Z (date)` section becomes the notes of the GitHub Release for `vX.Y.Z`.
 
+## 1.6.7 (2026-12-24)
+
+- **The keyboard suggests and completes words in the terminal**, and takes swiped words on Android. What you write still goes to the server letter by letter, as you type it; a word you pick takes the place of the letters before it. On Android nothing is changed unless you pick it. Turn it off with *Word suggestions* in the terminal's ⋮ menu if a program does something at each key, such as vim. On iPhone it starts off, because iPhones only suggest words together with autocorrection. While a password is asked for there are no suggestions, and the keyboard is asked not to learn from what you type in the terminal.
+- **The keyboard button follows a floating keyboard**, as some phones show when held sideways: closing it with its own key now turns the button off too. Needs Android 11 or later.
+- The files of a release now have the version in their names, as in `pocket-ssh-1.6.7.apk`, since a phone may refuse a new file with the name of an older one. The address that always led to the latest `pocket-ssh.apk` ends with this: use the Releases page.
+
 ## 1.6.6 (2026-12-22)
 
 - **The licence is now BSD 3-Clause** instead of MIT. You may still use, change and share the app freely; new is that the authors' names may not be used to promote products made from it without permission. Versions up to 1.6.5 stay under the MIT License, and so does the app's copy of xterm.dart.

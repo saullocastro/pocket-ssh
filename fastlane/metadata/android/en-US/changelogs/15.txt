@@ -1,0 +1,1 @@
+1.6.7: the keyboard suggests and completes words in the terminal, and takes swiped words. Nothing is changed unless you pick it, and there are no suggestions while a password is asked for. Turn it off with Word suggestions in the terminal's menu. The keyboard button now also follows a floating keyboard, as phones show when held sideways, when you close it with its own key.

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:pocket_ssh/services/soft_keyboard.dart';
 import 'package:pocket_ssh/widgets/touch_terminal.dart';
 import 'package:xterm/xterm.dart';
 
@@ -31,6 +32,8 @@ class _CheckState extends State<_Check> {
       debugPrint('PHONE SENT ${jsonEncode(data)}');
       _terminal.write(data.replaceAll('\x7f', '\b \b').replaceAll('\r', '\r\n> '));
     };
+    void told() => debugPrint('PHONE KEYBOARD ${SoftKeyboard.visible.value}');
+    SoftKeyboard.visible.addListener(told);
     _terminal.write('> ');
     // Android ignores it until the window has the focus, so until it is there.
     Timer.periodic(const Duration(seconds: 2), (timer) {

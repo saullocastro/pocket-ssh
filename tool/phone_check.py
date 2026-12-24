@@ -102,6 +102,30 @@ def tap(at):
     time.sleep(0.4)
 
 
+def visible():
+    """Whether there is a keyboard, as the app was told."""
+    return (re.findall(r"PHONE KEYBOARD (\w+)", adb("logcat", "-d", "-v", "raw", "-s", "flutter")) or ["never"])[-1]
+
+
+def float_it():
+    """A keyboard that floats takes no room; the app must know that it closes."""
+    expect("the keyboard is there", visible, "true")
+    for wanted in ("open features menu|.*features.*|.*more.*", "floating.*"):
+        seen = nodes()
+        at = next(((x, y) for name, x, y in seen if re.fullmatch(wanted, name, re.I)), None)
+        if not at:
+            fail("no %r on the keyboard: %s" % (wanted, seen))
+        tap(at)
+        time.sleep(2)
+        shot("5-" + wanted[:8].strip(".*"))
+    room = adb("shell", "dumpsys window InsetsStateController | grep -i -m3 'type=ime'", check=False)
+    print("floating:", room)
+    expect("it floats and is there", visible, "true")
+    adb("shell", "input keyevent BACK")
+    expect("it floats and closes", visible, "false")
+    shot("6-closed")
+
+
 def main():
     adb("install", "-r", APK)
     adb("logcat", "-c")
@@ -166,6 +190,7 @@ def main():
     time.sleep(2)
     print("swiped: %r (sent %r)" % (line(), sent()))
     shot("4-swiped")
+    float_it()
     if APP in adb("logcat", "-d", "-b", "crash"):
         fail("it crashed")
     print("All is well.")

@@ -12,6 +12,7 @@ import 'package:pocket_ssh/screens/home_screen.dart';
 import 'package:pocket_ssh/screens/sftp_screen.dart';
 import 'package:pocket_ssh/screens/terminal_screen.dart';
 import 'package:pocket_ssh/services/sessions.dart';
+import 'package:pocket_ssh/services/soft_keyboard.dart';
 import 'package:pocket_ssh/services/store.dart';
 import 'package:pocket_ssh/theme.dart';
 import 'package:pocket_ssh/widgets/touch_terminal.dart';
@@ -1784,6 +1785,59 @@ void main() {
     await tester.tapAt(tester.getCenter(terminal()));
     await tester.pumpAndSettle();
     expect(keyboardCalls(tester), isEmpty, reason: 'and a tap does not bring it back');
+    await close(tester);
+  }, skip: python == null);
+
+  testWidgets('the button follows a floating keyboard, which takes no room', (tester) async {
+    Future<void> android(bool visible) async {
+      await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+          SoftKeyboard.channel.name, SoftKeyboard.channel.codec.encodeMethodCall(MethodCall('visible', visible)), (_) {});
+      await tester.pump();
+    }
+
+    await open(tester, 'shell');
+    addTearDown(() => android(false));
+    await tester.tap(find.byTooltip('Show keyboard'));
+    await tester.pumpAndSettle();
+    await android(true);
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.byTooltip('Hide keyboard'), findsOneWidget);
+
+    // It is changed for another keyboard: gone for a moment only.
+    await android(false);
+    await tester.pump(const Duration(milliseconds: 100));
+    await android(true);
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.byTooltip('Hide keyboard'), findsOneWidget);
+
+    // Its own key hides it.
+    await android(false);
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Show keyboard'), findsOneWidget);
+    expect(tester.testTextInput.hasAnyClients, isFalse);
+
+    // One that goes just before it is asked for again doesn't take it away.
+    await tester.tap(find.byTooltip('Show keyboard'));
+    await tester.pumpAndSettle();
+    await android(true);
+    await tester.tap(find.byTooltip('Hide keyboard'));
+    await tester.pump();
+    await android(false);
+    await tester.tap(find.byTooltip('Show keyboard'));
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Hide keyboard'), findsOneWidget);
+
+    // A menu that covers it closes it only for as long.
+    await android(true);
+    await tester.tap(find.byTooltip('More'));
+    await tester.pumpAndSettle();
+    await android(false);
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.tapAt(const Offset(20, 300));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Hide keyboard'), findsOneWidget);
     await close(tester);
   }, skip: python == null);
 

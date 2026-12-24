@@ -11,6 +11,7 @@ One Flutter codebase, no ads, no accounts, no tracking: everything stays on your
 - **Host key checks**: the app asks you to trust a server the first time you connect, and warns you loudly if the server's key changes later (possible man-in-the-middle). You can review and forget trusted keys.
 - **Full terminal** (xterm-256color): works with vim, htop, tmux, nano and mc. You also get colours, mouse support, scrollback, resizing and window titles.
 - **The keyboard only when you want it**: the on-screen keyboard opens and closes with its button in the top bar, never because you tapped or scrolled. A Bluetooth keyboard types into the terminal while it's hidden.
+- **Word suggestions** from the phone's keyboard, in the terminal itself: what you type goes to the server at once, and a word you pick or swipe takes the place of the letters before it. None while a password is asked for, and *Word suggestions* in the ⋮ menu turns them off (on iPhone, on).
 - **Made for touch**:
   - Swipe through the scrollback, with a scroll bar to drag and a button to jump back to the end.
   - In zellij, tmux or vim with the mouse on, a swipe scrolls the program at the speed of your finger, and a tap clicks (focus a zellij pane or tab).
@@ -27,7 +28,7 @@ One Flutter codebase, no ads, no accounts, no tracking: everything stays on your
 - Copy and paste, and a font size and terminal width remembered for each host.
 - Secrets are kept in the **iOS Keychain** and, on Android, encrypted with a key held in the **Android Keystore**.
 
-Built on [dartssh2](https://pub.dev/packages/dartssh2) (a pure-Dart SSH client) and [xterm.dart](https://github.com/TerminalStudio/xterm.dart) (a copy with four fixes is in `third_party/xterm/`).
+Built on [dartssh2](https://pub.dev/packages/dartssh2) (a pure-Dart SSH client) and [xterm.dart](https://github.com/TerminalStudio/xterm.dart) (a copy with five changes is in `third_party/xterm/`).
 
 ## Get the app
 
@@ -131,7 +132,7 @@ lib/
   widgets/empty_state.dart      what an empty screen shows
   theme.dart                    the app's colours (from the icon)
   version.dart                  version shown in the About dialog
-third_party/xterm/              xterm.dart (terminal emulator) with four fixes, see its README
+third_party/xterm/              xterm.dart (terminal emulator) with five changes, see its README
 tool/setup_platforms.py         creates android/ and ios/, with the icon and signing setup
 tool/make_icon.py               draws the icon and store graphics (assets/icon, fastlane/)
 tool/screenshots/               renders the store screenshots from the real screens
