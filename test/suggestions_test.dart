@@ -230,6 +230,19 @@ void main() {
     expect(out.toString(), 'hello');
   });
 
+  testWidgets('a keyboard opened again starts with an empty word', (t) async {
+    await open(t);
+    keyboard(t, '  hello');
+    view.currentState!.closeKeyboard();
+    await t.pump();
+    view.currentState!.requestKeyboard();
+    await t.pump();
+    expect(told(t)['text'], '  ');
+    out.clear();
+    keyboard(t, '  hello');
+    expect(out.toString(), 'hello', reason: 'typed anew');
+  });
+
   testWidgets('a long text is forgotten between two words', (t) async {
     await open(t);
     final long = 'word ' * 90;
