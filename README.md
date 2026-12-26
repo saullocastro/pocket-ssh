@@ -157,8 +157,8 @@ The APK is signed with the release key, which lives only in the repository's Act
 
 ## Authors
 
-- **Claude** (Anthropic): design and implementation.
-- **Saullo Castro**: conceptualisation and requirements definition.
+- **Claude** (Anthropic): implementation.
+- **Saullo G. P. Castro**: conceptualisation and requirements definition.
 
 ## License
 

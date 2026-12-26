@@ -250,8 +250,8 @@ class _HostListScreenState extends State<HostListScreen> {
                     Text('A free SSH terminal. Hosts, passwords and keys are '
                         'stored only on this device, in its secure storage.'),
                     SizedBox(height: 12),
-                    Text('Written by Claude (Anthropic). Conceptualisation and '
-                        'requirements by Saullo Castro.'),
+                    Text('Implementation by Claude (Anthropic). Conceptualisation '
+                        'and requirements definition by Saullo G. P. Castro.'),
                   ],
                 );
               }

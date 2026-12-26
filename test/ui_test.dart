@@ -58,7 +58,7 @@ void main() {
     await tester.tap(find.text('About'));
     await tester.pumpAndSettle();
     expect(find.text(appVersion), findsOneWidget);
-    expect(find.textContaining('Written by Claude'), findsOneWidget);
+    expect(find.text('Implementation by Claude (Anthropic). Conceptualisation and requirements definition by Saullo G. P. Castro.'), findsOneWidget);
   });
 
   testWidgets('saved hosts are listed', (tester) async {
