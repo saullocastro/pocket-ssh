@@ -9,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:xterm/xterm.dart';
 
 import '../services/copied_text.dart';
+import '../services/soft_keyboard.dart';
 import '../theme.dart';
 
 /// Space around the terminal's text, inside its black background.
@@ -459,7 +460,10 @@ class TouchTerminalState extends State<TouchTerminal> {
     _vertical.addListener(_updateJump);
     widget.controller.addListener(_onSelection);
     widget.terminal.addListener(_onDrawn);
+    SoftKeyboard.isGboard.addListener(_onKeyboardChanged);
   }
+
+  void _onKeyboardChanged() => setState(() {});
 
   @override
   void didChangeDependencies() {
@@ -479,6 +483,7 @@ class TouchTerminalState extends State<TouchTerminal> {
     _longPress?.cancel();
     widget.controller.removeListener(_onSelection);
     widget.terminal.removeListener(_onDrawn);
+    SoftKeyboard.isGboard.removeListener(_onKeyboardChanged);
     _vertical.dispose();
     _horizontal.dispose();
     super.dispose();
@@ -684,6 +689,12 @@ class TouchTerminalState extends State<TouchTerminal> {
                   padding: terminalPadding,
                   deleteDetection: true,
                   suggestions: widget.suggestions,
+                  // In a text field Gboard corrects words when a space
+                  // follows, though it is asked not to; in one for web
+                  // addresses it suggests and takes swipes, but corrects
+                  // nothing. Others may suggest nothing there, as Android's
+                  // own keyboard, which corrects nothing in a text field.
+                  suggestionsType: SoftKeyboard.isGboard.value ? TextInputType.url : TextInputType.text,
                   // Never turn swipes into arrow keys: in tmux or screen with
                   // the mouse off they would reach the shell or the agent and
                   // scroll through its prompt history, so a later Enter would

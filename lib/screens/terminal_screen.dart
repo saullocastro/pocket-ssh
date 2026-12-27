@@ -9,6 +9,8 @@ import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
+// ignore: implementation_imports
+import 'package:xterm/src/utils/unicode_v11.dart';
 import 'package:xterm/xterm.dart';
 
 import '../models/host.dart';
@@ -19,6 +21,7 @@ import '../services/remote_files.dart';
 import '../services/sessions.dart';
 import '../services/soft_keyboard.dart';
 import '../services/store.dart';
+import '../services/unreachable.dart';
 import '../theme.dart';
 import '../widgets/extra_keys.dart';
 import '../widgets/touch_terminal.dart';
@@ -564,7 +567,11 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
       if (gen != _generation || _status != _Status.connecting) return;
       // A question is waiting for you: the time is yours.
       if (_questionsOpen > 0) return _watchLogin(gen, client, timeout);
-      _onClosed(gen, 'The server did not finish the login in ${timeout.inSeconds} s.', error: true);
+      _onClosed(
+        gen,
+        _heard == _heardBefore ? _silent(timeout) : 'The server did not finish the login in ${timeout.inSeconds} s.',
+        error: true,
+      );
       client.close();
     });
   }
@@ -875,6 +882,9 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
   /// Counts what arrives from the server, on any channel (see
   /// [_WatchedSocket]): something new means the connection is alive.
   int _heard = 0;
+
+  /// [_heard] when the attempt under way began.
+  int _heardBefore = 0;
   int _heardAtTick = 0;
 
   /// Checks in a row that found nothing had come from the server during a
@@ -1052,9 +1062,13 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
   @visibleForTesting
   static Future<void> Function()? debugBeforeShell;
 
+  Future<SSHSocket> _open() =>
+      SSHSocket.connect(_attempt.hostname, _attempt.port, timeout: const Duration(seconds: 15));
+
   Future<void> _connect() async {
     final gen = ++_generation;
     _attemptLoggedIn = false;
+    _heardBefore = _heard;
     _attempt = h;
     // An attempt still under way (stuck: see [reconnect]) is given up.
     _client?.close();
@@ -1076,18 +1090,18 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
 
     SSHClient? client;
     try {
+      // There is no use in typing a passphrase for a server that can't be
+      // reached. The login gets a connection of its own: what this one says
+      // doesn't matter (some wait for the client to speak first), and it may
+      // be long gone when the passphrase is there.
+      if (_asksPassphrase) {
+        (await _open()).destroy();
+        if (gen != _generation) return;
+      }
       final identities = await _loadIdentities();
-      final socket = _WatchedSocket(
-        await SSHSocket.connect(
-          _attempt.hostname,
-          _attempt.port,
-          timeout: const Duration(seconds: 15),
-        ),
-        () {
-          if (gen != _generation) return;
-          _heard++;
-        },
-      );
+      final socket = _WatchedSocket(await _open(), () {
+        if (gen == _generation) _heard++;
+      });
       if (gen != _generation) {
         socket.destroy();
         return;
@@ -1271,7 +1285,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     });
     final color = error ? '31' : '90';
     _terminal.cancelSequence(); // cut off with the connection
-    _write('\r\n\x1b[${color}m$message\x1b[0m\r\n');
+    _write('\r\n\x1b[${color}m${_wrapped(message)}\x1b[0m\r\n');
     if (_canAutoReconnect && _visible && _retries < _retryDelays.length) {
       final delay = _retryDelays[_retries++];
       _write('\x1b[90mReconnecting in $delay s… (press Enter or tap ⟳ to retry now)\x1b[0m\r\n');
@@ -1291,6 +1305,23 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     }
     _report();
     _syncWakelock();
+  }
+
+  /// [text] in lines as wide as the terminal, broken between words.
+  String _wrapped(String text) {
+    // Some letters are two cells wide.
+    int cells(String s) => s.runes.fold(0, (n, r) => n + unicodeV11.wcwidth(r));
+    final lines = <String>[''];
+    for (final word in text.split(' ')) {
+      if (lines.last.isEmpty) {
+        lines.last = word;
+      } else if (cells('${lines.last} $word') <= _terminal.viewWidth) {
+        lines.last += ' $word';
+      } else {
+        lines.add(word);
+      }
+    }
+    return lines.join('\r\n');
   }
 
   void _stopCountdown() {
@@ -1326,6 +1357,14 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     _syncWakelock();
   }
 
+  static String _broke(Object e) => 'The connection was lost${e is SocketException ? ' (${e.osError?.message ?? e.message})' : ''}.';
+
+  /// What the server is called in messages.
+  String get _server => _attempt.label.trim().isEmpty ? _attempt.hostname : _attempt.label.trim();
+
+  String _silent(Duration time) => '$_server took the connection, but said nothing in ${time.inSeconds} s. '
+      '${_loggedInOnce ? 'It may be overloaded, or the network was cut off.' : 'It may be starting up or overloaded, or port ${_attempt.port} is not for SSH.'}';
+
   String _describe(Object e) {
     if (e is _Cancelled) return 'Cancelled.';
     if (e is SSHAuthFailError) {
@@ -1354,15 +1393,27 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     if (e is SSHKeyDecodeError) {
       return 'The private key could not be read. Is the passphrase right?';
     }
+    if (e is SSHSocketError) return _broke(e.error);
     if (e is SocketException) {
-      return 'Could not reach ${_attempt.hostname}:${_attempt.port} (${e.message}).';
+      if (_status == _Status.connected) return _broke(e);
+      return unreachable(e, _server, _attempt.hostname, _attempt.port);
     }
-    if (e is TimeoutException) return 'Timed out connecting to ${_attempt.hostname}.';
+    if (e is TimeoutException) return 'Timed out connecting to $_server.';
     if (e is SSHError) return 'SSH error: $e';
     return 'Error: $e';
   }
 
   // ---------------------------------------------------------- authentication
+
+  /// Whether [_loadIdentities] has to ask for the key's passphrase.
+  bool get _asksPassphrase {
+    final pem = _attempt.privateKey?.trim() ?? '';
+    return _attempt.auth == AuthMethod.key &&
+        pem.isNotEmpty &&
+        (_attempt.passphrase ?? '').isEmpty &&
+        _typedPassphrase == null &&
+        SSHKeyPair.isEncryptedPem(pem);
+  }
 
   Future<List<SSHKeyPair>?> _loadIdentities() async {
     final pem = _attempt.privateKey?.trim() ?? '';

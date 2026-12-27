@@ -187,9 +187,11 @@ class _SftpScreenState extends State<SftpScreen> {
     if (_isConnectionError(e) || _stale) {
       if (!_stale && _transfer == null) widget.onConnectionSuspect?.call();
       setState(
-        () => _error = e is TimeoutException
-            ? 'No answer: ${_describe(e)}. Tap Retry to try again.'
-            : 'The connection was lost (${_describe(e)}). Tap Retry to continue.',
+        () => _error = switch (e) {
+          TimeoutException() => 'No answer: ${_describe(e)}. Tap Retry to try again.',
+          ServerNotAnswering() => 'The server stopped answering. Tap Retry to try again.',
+          _ => 'The connection was lost. Tap Retry to continue.',
+        },
       );
     } else {
       _snack('$what: ${_describe(e)}');
@@ -222,7 +224,7 @@ class _SftpScreenState extends State<SftpScreen> {
     if (e is TransferCancelled) return 'cancelled';
     if (e is RemoteFileExists) return 'a file with that name exists';
     if (e is TimeoutException) return "the server didn't answer within ${widget.answerTimeout.inSeconds} s";
-    return '$e';
+    return connectionTrouble(e) ?? '$e';
   }
 
   // --------------------------------------------------------------- helpers

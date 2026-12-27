@@ -17,7 +17,8 @@ void main() {
   final view = GlobalKey<TerminalViewState>();
   final focus = FocusNode();
 
-  Future<void> show(WidgetTester t, {bool suggestions = true}) async {
+  // As the app asks Gboard; the text the keyboard starts with is ". " there.
+  Future<void> show(WidgetTester t, {bool suggestions = true, TextInputType type = TextInputType.url}) async {
     await t.pumpWidget(MaterialApp(
       home: Scaffold(
         body: TerminalView(
@@ -26,19 +27,20 @@ void main() {
           focusNode: focus,
           deleteDetection: true,
           suggestions: suggestions,
+          suggestionsType: type,
         ),
       ),
     ));
     await t.pump();
   }
 
-  Future<void> open(WidgetTester t, {bool suggestions = true}) async {
+  Future<void> open(WidgetTester t, {bool suggestions = true, TextInputType type = TextInputType.url}) async {
     terminal = Terminal();
     out = StringBuffer();
     terminal.onOutput = out.write;
     await t.pumpWidget(const SizedBox());
     t.testTextInput.log.clear();
-    await show(t, suggestions: suggestions);
+    await show(t, suggestions: suggestions, type: type);
     view.currentState!.requestKeyboard();
     await t.pump();
   }
@@ -77,17 +79,41 @@ void main() {
     await open(t);
     expect(config(t)['enableSuggestions'], isTrue);
     expect(config(t)['autocorrect'], isFalse);
-    expect((config(t)['inputType'] as Map)['name'], 'TextInputType.text');
+    expect((config(t)['inputType'] as Map)['name'], 'TextInputType.url');
+    // What the keyboard finds before the first word, or it suggests little.
+    expect(told(t)['text'], '. ');
     expect(config(t)['enableIMEPersonalizedLearning'], isFalse);
 
     // Turned off while the keyboard is up, and on again.
     await show(t, suggestions: false);
     expect(config(t)['enableSuggestions'], isFalse);
     expect((config(t)['inputType'] as Map)['name'], 'TextInputType.emailAddress');
+    expect(told(t)['text'], '  ');
     expect(t.testTextInput.isVisible, isTrue);
     await show(t);
     expect(config(t)['enableSuggestions'], isTrue);
     expect(t.testTextInput.isVisible, isTrue);
+  });
+
+  testWidgets('another keyboard gets another kind of field, and forgets the word begun', (t) async {
+    await open(t);
+    keyboard(t, '. hel');
+    await show(t, type: TextInputType.text);
+    expect((config(t)['inputType'] as Map)['name'], 'TextInputType.text');
+    expect(config(t)['enableSuggestions'], isTrue);
+    expect(told(t)['text'], '  ');
+    expect(view.currentState!.typedText, '');
+    keyboard(t, '  lo');
+    expect(out.toString(), 'hello');
+
+    // Changed while it is closed: what it starts with was not typed.
+    view.currentState!.closeKeyboard();
+    await t.pump();
+    await show(t);
+    expect(view.currentState!.typedText, '');
+    view.currentState!.requestKeyboard();
+    await t.pump();
+    expect(told(t)['text'], '. ');
   });
 
   testWidgets('on an iPhone suggestions come with autocorrection, and dashes and quotes stay as typed', (t) async {
@@ -107,67 +133,67 @@ void main() {
 
   testWidgets('each letter goes at once, and a suggestion replaces the word', (t) async {
     await open(t);
-    keyboard(t, '  h', from: 2);
-    keyboard(t, '  he', from: 2);
+    keyboard(t, '. h', from: 2);
+    keyboard(t, '. he', from: 2);
     expect(out.toString(), 'he');
-    keyboard(t, '  hel', from: 2);
-    keyboard(t, '  hello ');
+    keyboard(t, '. hel', from: 2);
+    keyboard(t, '. hello ');
     expect(out.toString(), 'hello ');
-    keyboard(t, '  hello wrold', from: 8);
-    keyboard(t, '  hello world ');
+    keyboard(t, '. hello wrold', from: 8);
+    keyboard(t, '. hello world ');
     expect(out.toString(), 'hello wrold\x7f\x7f\x7f\x7forld ');
     expect(line(out.toString()), 'hello world ');
   });
 
   testWidgets('a swiped word and dictation that corrects itself', (t) async {
     await open(t);
-    keyboard(t, '  please', from: 2);
-    keyboard(t, '  please check', from: 8);
-    keyboard(t, '  please check the raisins', from: 2);
-    keyboard(t, '  please check the residuals');
+    keyboard(t, '. please', from: 2);
+    keyboard(t, '. please check', from: 8);
+    keyboard(t, '. please check the raisins', from: 2);
+    keyboard(t, '. please check the residuals');
     expect(line(out.toString()), 'please check the residuals');
   });
 
   testWidgets('accents and emoji are taken back whole', (t) async {
     await open(t);
-    keyboard(t, '  e\u0301t', from: 2);
-    keyboard(t, '  e', from: 2);
+    keyboard(t, '. e\u0301t', from: 2);
+    keyboard(t, '. e', from: 2);
     expect(out.toString(), 'e\u0301t\x7f\x7fe');
-    keyboard(t, '  ');
+    keyboard(t, '. ');
     out.clear();
-    keyboard(t, '  👩‍🔬');
-    keyboard(t, '  ');
+    keyboard(t, '. 👩‍🔬');
+    keyboard(t, '. ');
     expect(out.toString(), '👩‍🔬\x7f');
   });
 
   testWidgets('backspace, with and without text of its own', (t) async {
     await open(t);
-    keyboard(t, '  ab', from: 2);
-    keyboard(t, '  a', from: 2);
-    keyboard(t, '  ');
+    keyboard(t, '. ab', from: 2);
+    keyboard(t, '. a', from: 2);
+    keyboard(t, '. ');
     expect(out.toString(), 'ab\x7f\x7f');
     // Further back is what was on the line before.
-    keyboard(t, ' ');
+    keyboard(t, '.');
     expect(out.toString(), 'ab\x7f\x7f\x7f');
-    expect(told(t)['text'], '  ');
+    expect(told(t)['text'], '. ');
     t.testTextInput.log.clear();
-    keyboard(t, ' ');
-    expect(told(t)['text'], '  ');
-    keyboard(t, '  c', from: 2);
+    keyboard(t, '.');
+    expect(told(t)['text'], '. ');
+    keyboard(t, '. c', from: 2);
     expect(out.toString(), 'ab\x7f\x7f\x7f\x7fc');
     // All of it gone at once is not a backspace more than was typed.
     keyboard(t, '');
     expect(out.toString(), 'ab\x7f\x7f\x7f\x7fc\x7f');
-    expect(told(t)['text'], '  ');
+    expect(told(t)['text'], '. ');
   });
 
   testWidgets('backspace as a key press keeps the keyboard\'s text right', (t) async {
     await open(t);
-    keyboard(t, '  helo');
+    keyboard(t, '. helo');
     await t.sendKeyEvent(LogicalKeyboardKey.backspace);
     expect(out.toString(), 'helo\x7f');
-    expect(told(t)['text'], '  hel');
-    keyboard(t, '  hello ');
+    expect(told(t)['text'], '. hel');
+    keyboard(t, '. hello ');
     expect(line(out.toString()), 'hello ');
     // With nothing typed, the program gets it as any other key.
     view.currentState!.forgetTyped();
@@ -178,65 +204,65 @@ void main() {
 
   testWidgets('a key goes out in the middle of a word', (t) async {
     await open(t);
-    keyboard(t, '  ls', from: 2);
+    keyboard(t, '. ls', from: 2);
     await t.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
     expect(out.toString(), 'ls\x1b[D');
   });
 
   testWidgets('once forgotten, the word is not taken back any more', (t) async {
     await open(t);
-    keyboard(t, '  ind', from: 2);
+    keyboard(t, '. ind', from: 2);
     view.currentState!.forgetTyped(); // Tab completed it, say
-    expect(told(t)['text'], '  ');
+    expect(told(t)['text'], '. ');
     expect(told(t)['composingBase'], -1);
     out.clear();
     await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 250)));
-    keyboard(t, '  ind', from: 2);
+    keyboard(t, '. ind', from: 2);
     expect(out.toString(), 'ind', reason: 'a new word, even if it is the same');
   });
 
   testWidgets('letters typed before the keyboard hears that its text is forgotten', (t) async {
     await open(t);
-    keyboard(t, '  ind', from: 2);
+    keyboard(t, '. ind', from: 2);
     view.currentState!.forgetTyped();
     out.clear();
-    keyboard(t, '  ind'); // it finished the word meanwhile
+    keyboard(t, '. ind'); // it finished the word meanwhile
     expect(out.toString(), '');
-    keyboard(t, '  ind x');
-    keyboard(t, '  ind xy');
+    keyboard(t, '. ind x');
+    keyboard(t, '. ind xy');
     expect(out.toString(), ' xy');
-    keyboard(t, '  z'); // now it has heard
+    keyboard(t, '. z'); // now it has heard
     expect(out.toString(), ' xyz');
   });
 
   testWidgets('the same again at once is typed again', (t) async {
     await open(t);
-    keyboard(t, '  y', from: 2);
+    keyboard(t, '. y', from: 2);
     view.currentState!.forgetTyped(); // Enter, say
     await t.pump();
-    keyboard(t, '  y', from: 2);
+    keyboard(t, '. y', from: 2);
     expect(out.toString(), 'yy');
     view.currentState!.forgetTyped();
     await t.pump();
-    keyboard(t, '  l', from: 2);
-    keyboard(t, '  ls', from: 2);
+    keyboard(t, '. l', from: 2);
+    keyboard(t, '. ls', from: 2);
     view.currentState!.forgetTyped();
     await t.pump();
-    keyboard(t, '  l', from: 2);
-    keyboard(t, '  ls', from: 2);
+    keyboard(t, '. l', from: 2);
+    keyboard(t, '. ls', from: 2);
     expect(out.toString(), 'yylsls');
     // What isn't typed onto it shows that the keyboard has heard, too.
     out.clear();
     view.currentState!.forgetTyped();
     await t.pump();
-    keyboard(t, '  l', from: 2);
-    keyboard(t, '  lsof ');
+    keyboard(t, '. l', from: 2);
+    keyboard(t, '. lsof ');
     expect(out.toString(), 'lsof ');
   });
 
   testWidgets('a busy app gets letters late, and still none twice', (t) async {
     await open(t);
-    keyboard(t, '  please check', from: 9);
+    keyboard(t, '. please check', from: 9);
     // The system is told that the text is forgotten, and doesn't answer yet.
     final heard = Completer<ByteData?>();
     final messenger = t.binding.defaultBinaryMessenger;
@@ -244,14 +270,14 @@ void main() {
     view.currentState!.forgetTyped();
     out.clear();
     await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 250)));
-    keyboard(t, '  please check i', from: 15);
-    keyboard(t, '  please check it', from: 15);
+    keyboard(t, '. please check i', from: 15);
+    keyboard(t, '. please check it', from: 15);
     expect(out.toString(), ' it');
     heard.complete(SystemChannels.textInput.codec.encodeSuccessEnvelope(null));
     await t.pump();
     await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 250)));
     out.clear();
-    keyboard(t, '  please check it');
+    keyboard(t, '. please check it');
     expect(out.toString(), 'please check it', reason: 'dictated again');
 
     // Forgotten again before the first answer: that one is no answer to it.
@@ -261,16 +287,16 @@ void main() {
     final answers = [first.future, Completer<ByteData?>().future];
     messenger.setMockMessageHandler(SystemChannels.textInput.name, (_) => answers.removeAt(0));
     await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 250)));
-    keyboard(t, '  one');
+    keyboard(t, '. one');
     view.currentState!.forgetTyped();
-    keyboard(t, '  two');
+    keyboard(t, '. two');
     view.currentState!.forgetTyped();
     expect(answers, isEmpty);
     first.complete(SystemChannels.textInput.codec.encodeSuccessEnvelope(null));
     await t.pump();
     await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 250)));
     out.clear();
-    keyboard(t, '  twos');
+    keyboard(t, '. twos');
     expect(out.toString(), 's');
     t.testTextInput.register();
   });
@@ -279,10 +305,10 @@ void main() {
     await open(t);
     final words = <(String, bool)>[];
     terminal.onOutput = (s) => words.add((s, view.currentState!.typingWord));
-    keyboard(t, '  h', from: 2);
-    keyboard(t, '  ', from: 2);
-    keyboard(t, '  hel', from: 2);
-    keyboard(t, '  has ');
+    keyboard(t, '. h', from: 2);
+    keyboard(t, '. ', from: 2);
+    keyboard(t, '. hel', from: 2);
+    keyboard(t, '. has ');
     expect(words, [('h', false), ('\x7f', false), ('hel', true), ('\x7f', true), ('\x7f', true), ('as ', true)]);
     expect(view.currentState!.typingWord, isFalse);
     expect(view.currentState!.typedText, 'has ');
@@ -296,27 +322,27 @@ void main() {
       out.write(s);
       view.currentState!.forgetTyped(evenTyping: s == 'c');
     };
-    keyboard(t, '  ab');
-    expect(told(t)['text'], '  ');
+    keyboard(t, '. ab');
+    expect(told(t)['text'], '. ');
     expect(t.testTextInput.log.where((c) => c.method == 'TextInput.setEditingState'), hasLength(1),
         reason: 'its own letters are no reason to forget');
-    keyboard(t, '  abc');
+    keyboard(t, '. abc');
     expect(t.testTextInput.log.where((c) => c.method == 'TextInput.setEditingState'), hasLength(2));
     expect(out.toString(), 'abc');
   });
 
   testWidgets('the cursor can\'t be moved into what was typed', (t) async {
     await open(t);
-    keyboard(t, '  hello');
-    keyboard(t, '  hello', cursor: 4);
-    expect(told(t)['text'], '  hello');
+    keyboard(t, '. hello');
+    keyboard(t, '. hello', cursor: 4);
+    expect(told(t)['text'], '. hello');
     expect(told(t)['selectionBase'], 7);
     expect(out.toString(), 'hello');
   });
 
   testWidgets('a keyboard opened again starts with an empty word', (t) async {
     await open(t);
-    keyboard(t, '  hello');
+    keyboard(t, '. hello');
     view.currentState!.closeKeyboard();
     await t.pump();
     t.testTextInput.log.clear();
@@ -325,23 +351,23 @@ void main() {
     expect(t.testTextInput.log, isEmpty, reason: 'it could be another text field\'s keyboard now');
     view.currentState!.requestKeyboard();
     await t.pump();
-    expect(told(t)['text'], '  ');
+    expect(told(t)['text'], '. ');
     out.clear();
-    keyboard(t, '  hello');
+    keyboard(t, '. hello');
     expect(out.toString(), 'hello', reason: 'typed anew');
-    keyboard(t, '  hell');
+    keyboard(t, '. hell');
     expect(out.toString(), 'hello\x7f');
   });
 
   testWidgets('a long text is forgotten between two words', (t) async {
     await open(t);
     final long = 'word ' * 90;
-    keyboard(t, '  ${long.trimRight()}', from: 2);
-    expect(told(t)['text'], '  ');
-    keyboard(t, '  ${long.trimRight()}');
+    keyboard(t, '. ${long.trimRight()}', from: 2);
+    expect(told(t)['text'], '. ');
+    keyboard(t, '. ${long.trimRight()}');
     expect(t.testTextInput.log.where((c) => c.method == 'TextInput.setEditingState'), hasLength(1), reason: 'not in a word');
-    keyboard(t, '  $long');
-    expect(told(t)['text'], '  ');
+    keyboard(t, '. $long');
+    expect(told(t)['text'], '. ');
     expect(t.testTextInput.log.where((c) => c.method == 'TextInput.setEditingState'), hasLength(2));
     expect(out.toString(), long);
   });
@@ -384,9 +410,9 @@ void main() {
             await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 201)));
             continue;
         }
-        keyboard(t, '  $typed', from: r.nextBool() ? 2 + typed.lastIndexOf(' ') + 1 : null);
+        keyboard(t, '. $typed', from: r.nextBool() ? 2 + typed.lastIndexOf(' ') + 1 : null);
         expect(line(out.toString()), '$done$typed', reason: 'seed $seed, step $i');
-        if (told(t)['text'] == '  ' && typed.length > 400) {
+        if (told(t)['text'] == '. ' && typed.length > 400) {
           done += typed;
           typed = '';
         }

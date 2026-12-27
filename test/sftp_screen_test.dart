@@ -287,6 +287,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     await tester.pump();
     expect(find.text('Retry'), findsOneWidget);
+    expect(find.textContaining("No answer: the server didn't answer within"), findsOneWidget);
     expect(suspects, 1);
 
     // Retry: opening SFTP again gets no answer either.

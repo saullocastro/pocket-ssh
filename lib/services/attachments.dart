@@ -243,9 +243,8 @@ class Attachments extends ChangeNotifier {
   static String _describe(Object e) => switch (e) {
         SftpStatusError() when e.code == SftpStatusCode.permissionDenied => 'the server does not allow it',
         SftpStatusError() => e.message.isEmpty ? 'the server refused it' : e.message,
-        ServerNotAnswering() || TimeoutException() => 'the server does not answer',
-        SSHChannelOpenError() || SSHChannelRequestError() => 'this server has no file transfer (SFTP)',
-        _ => '$e',
+        TimeoutException() => 'the server does not answer',
+        _ => connectionTrouble(e) ?? '$e',
       };
 
   @override

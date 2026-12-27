@@ -44,6 +44,7 @@ class TerminalView extends StatefulWidget {
     this.alwaysShowCursor = false,
     this.deleteDetection = false,
     this.suggestions = false,
+    this.suggestionsType = TextInputType.text,
     this.shortcuts,
     this.onKeyEvent,
     this.readOnly = false,
@@ -123,6 +124,10 @@ class TerminalView extends StatefulWidget {
   /// Pocket SSH: whether the on-screen keyboard may suggest words and take
   /// swipes. Needs [deleteDetection].
   final bool suggestions;
+
+  /// Pocket SSH: takes the place of [keyboardType] with [suggestions], as
+  /// Android keyboards suggest nothing in an e-mail field.
+  final TextInputType suggestionsType;
 
   /// Shortcuts for this terminal. This has higher priority than input handler
   /// of the terminal If not provided, [defaultTerminalShortcuts] will be used.
@@ -257,8 +262,7 @@ class TerminalViewState extends State<TerminalView> {
         key: _customTextEditKey,
         focusNode: _focusNode,
         autofocus: widget.autofocus,
-        // Pocket SSH: Android keyboards suggest nothing in an e-mail field.
-        inputType: widget.suggestions ? TextInputType.text : widget.keyboardType,
+        inputType: widget.suggestions ? widget.suggestionsType : widget.keyboardType,
         suggestions: widget.suggestions,
         keyboardAppearance: widget.keyboardAppearance,
         deleteDetection: widget.deleteDetection,
