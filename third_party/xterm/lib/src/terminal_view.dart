@@ -258,7 +258,7 @@ class TerminalViewState extends State<TerminalView> {
         focusNode: _focusNode,
         autofocus: widget.autofocus,
         // Pocket SSH: Android keyboards suggest nothing in an e-mail field.
-        inputType: widget.suggestions ? TextInputType.text : widget.keyboardType,
+        inputType: widget.keyboardType,
         suggestions: widget.suggestions,
         keyboardAppearance: widget.keyboardAppearance,
         deleteDetection: widget.deleteDetection,

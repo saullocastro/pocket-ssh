@@ -48,7 +48,7 @@ jobs:
         run: |
           flutter pub get
           python3 tool/phone_check.py --add-keyboard
-          flutter build apk --release --target-platform android-x64 -t tool/phone_check.dart
+          flutter build apk --release --target-platform android-x64 -t tool/types_check.dart
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install --quiet pillow
       - name: Check
@@ -57,7 +57,7 @@ jobs:
           sleep 10; pgrep -f 'avd phone' >/dev/null || { cat "$RUNNER_TEMP/emulator.log"; exit 1; }
           timeout 600 adb wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done' || { tail -50 "$RUNNER_TEMP/emulator.log"; exit 1; }
           sleep 120 # just started, Android sets itself up, and its keyboard misses a tap now and then
-          timeout 900 "$RUNNER_TEMP/venv/bin/python" tool/phone_check.py build/app/outputs/flutter-apk/app-release.apk shots
+          timeout 1700 "$RUNNER_TEMP/venv/bin/python" tool/types_check.py build/app/outputs/flutter-apk/app-release.apk
       - uses: actions/upload-artifact@v4
         if: always()
         with:
