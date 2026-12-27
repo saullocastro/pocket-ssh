@@ -31,14 +31,16 @@ enum _Status { connecting, connected, closed }
 
 enum _KeyChoice { cancel, once, save }
 
-/// What the server was given, or asked for, last during a login.
-enum _Given { nothing, key, password, answer }
+/// What the server is given, or asks for, during a login.
+enum _Given { key, password, answer }
 
 final _notThePassword = RegExp(r'one[- ]?time|\b(otp|oath|code|token|verification|new|retype|repeat)\b', caseSensitive: false);
 
 /// Whether a server's own question asks for the account's password, which
-/// may be sent if it is known: not for a one-time or a new one.
-bool asksPassword(String prompt) => prompt.toLowerCase().contains('password') && !_notThePassword.hasMatch(prompt);
+/// may be sent if it is known: not for a one-time or a new one. (The name in
+/// "Password for me@code.example.org:" says nothing of that.)
+bool asksPassword(String prompt) =>
+    prompt.toLowerCase().contains('password') && !_notThePassword.hasMatch(prompt.replaceAll(RegExp(r'\S+@\S+'), ''));
 
 /// Whether the screen should be kept on: the option is on, the app is
 /// visible (in front, or beside another app in split screen), and the
@@ -165,10 +167,12 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
   /// earlier) was sent: after that, one is always asked for.
   bool _knownPasswordTried = false;
 
-  // What the server was given at this login, to say what it refused.
+  /// What the server was given in the current step of this login: what it
+  /// refuses, if it does. More than one thing if it asked for a password and
+  /// a code in one go, as it doesn't say which of them was wrong.
+  final _given = <_Given>{};
   int _passwordsSent = 0;
-  final _answered = <String>{}; // its own questions
-  _Given _lastGiven = _Given.nothing;
+  final _answered = <String>{}; // its own questions, in this go
   bool _questionCancelled = false;
 
   /// Password typed in this session, reused when reconnecting, unless the
@@ -1104,7 +1108,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     _knownPasswordTried = _questionCancelled = false;
     _passwordsSent = 0;
     _answered.clear();
-    _lastGiven = _Given.nothing;
+    _given.clear();
     setState(() => _status = _Status.connecting);
     _report();
     _syncWakelock();
@@ -1135,7 +1139,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
         return;
       }
 
-      if (identities != null && identities.isNotEmpty) _lastGiven = _Given.key;
+      if (identities != null && identities.isNotEmpty) _given.add(_Given.key);
       client = SSHClient(
         socket,
         username: _attempt.username,
@@ -1277,7 +1281,9 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
       }
       // Refused: not to be sent again unasked. (Not when it was accepted, and
       // the server then asked for more.)
-      if (_lastGiven == _Given.password && (e is SSHAuthFailError || (e is SSHAuthAbortError && e.reason is SSHDisconnectError))) {
+      if (!_questionCancelled &&
+          _given.contains(_Given.password) &&
+          (e is SSHAuthFailError || (e is SSHAuthAbortError && e.reason is SSHDisconnectError))) {
         _typedPassword = null;
       }
       _onClosed(gen, _describe(e), error: true);
@@ -1403,19 +1409,18 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
       '${_loggedInOnce ? 'It may be overloaded, or the network was cut off.' : 'It may be starting up or overloaded, or port ${_attempt.port} is not for SSH.'}';
 
   /// What to say of a login that the server refused. Only what it was given
-  /// last is sure to be refused: what came before may have been one of
-  /// several steps that it asks for.
+  /// in the last step is sure to be refused: the steps before may have been
+  /// accepted.
   String get _refused {
-    final what = switch (_lastGiven) {
-      _Given.nothing => null,
-      _Given.key => 'the key',
-      _Given.password => 'the password',
-      _Given.answer => 'the answer',
-    };
-    if (what == null) {
+    if (_given.isEmpty) {
       return '$_server does not take a password, and this host has no key. Edit the host to add the key that the server knows.';
     }
-    return '$_server answered, but did not accept $what.${_lastGiven == _Given.key ? ' It takes no password.' : ''} $_refusedHint';
+    final what = _given.contains(_Given.password)
+        ? 'the password${_given.contains(_Given.answer) ? ' or the code' : ''}'
+        : _given.contains(_Given.answer)
+            ? 'the answer'
+            : 'the key';
+    return '$_server answered, but did not accept $what.${what == 'the key' ? ' It takes no password.' : ''} $_refusedHint';
   }
 
   /// What may be behind it.
@@ -1423,7 +1428,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     final check = [
       'the user name',
       if (_attempt.auth == AuthMethod.key && (_attempt.privateKey ?? '').trim().isNotEmpty) 'the key',
-      if (_lastGiven == _Given.password) 'the password',
+      if (_given.contains(_Given.password)) 'the password',
     ];
     return 'If this worked before, the server itself may have a problem, such as accounts or home folders that it can\'t get to. '
         'Otherwise check ${_list(check)}.';
@@ -1444,7 +1449,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
       if (reason is SSHDisconnectError && reason.message.trim().isNotEmpty) {
         final message = reason.message.trim();
         return 'Login did not complete: the server closed the connection ($message).'
-            '${message.toLowerCase().contains('too many') && _lastGiven != _Given.nothing ? ' $_refusedHint' : ''}';
+            '${message.toLowerCase().contains('too many') && _given.isNotEmpty ? ' $_refusedHint' : ''}';
       }
       // The secure connection could not be set up (no key exchange or
       // cipher in common, say): what went wrong.
@@ -1520,7 +1525,9 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
 
   Future<String?> _passwordRequest() async {
     if (_questionCancelled) return null;
-    _lastGiven = _Given.password;
+    _given
+      ..clear()
+      ..add(_Given.password);
     // Asked again: the server refused the one before.
     final again = _passwordsSent > 0;
     if (again) _typedPassword = null;
@@ -1556,10 +1563,20 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     final answers = <String>[];
     for (final prompt in request.prompts) {
       final isPassword = !prompt.echo && asksPassword(prompt.promptText);
-      _lastGiven = isPassword ? _Given.password : _Given.answer;
-      // The same question again: the server refused the answer before.
-      final again = !_answered.add(prompt.promptText);
-      if (again && isPassword) _typedPassword = null;
+      // The same question again: the server refused what it was given, and
+      // starts over.
+      String? refused;
+      if (_answered.contains(prompt.promptText)) {
+        final password = _given.contains(_Given.password);
+        if (password) _typedPassword = null;
+        refused = password && _given.contains(_Given.answer)
+            ? 'The server did not accept the password or the code. Try again from the start.'
+            : 'The server did not accept the ${password ? 'password' : 'answer'}. Try again.';
+        _answered.clear();
+      }
+      if (_answered.isEmpty) _given.clear(); // the steps before are done
+      _answered.add(prompt.promptText);
+      _given.add(isPassword ? _Given.password : _Given.answer);
       final known = isPassword ? _takeKnownPassword() : null;
       if (known != null) {
         answers.add(known);
@@ -1567,7 +1584,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
       }
       final message = [
         request.instruction.trim(),
-        if (again) 'The server did not accept the ${isPassword ? 'password' : 'answer'}. Try again.',
+        ?refused,
         prompt.promptText.trim(),
       ].where((s) => s.isNotEmpty).join('\n');
       final answer = await _askText(

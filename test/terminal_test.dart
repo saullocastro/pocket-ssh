@@ -1860,15 +1860,25 @@ void main() {
         expect(s.status, SessionStatus.connected);
         expect(given, ['pw', 'pw', '1', '2', '3', 'pw', '123456']);
       } else {
-        expect(await answer(tester, own, null), contains('Password:'), reason: 'from the start');
-        expect(given, ['pw', 'pw', '1']);
+        // It starts over, and doesn't say which of the two was wrong.
+        expect(await answer(tester, own, 'bad'), allOf(contains('Password:'), contains('did not accept the password or the code. Try again from the start.')));
+        expect(await answer(tester, own, 'pw'), allOf(contains('Password:'), contains('did not accept the password. Try again.')));
+        expect(await answer(tester, own, '2'), allOf(contains('One-time password'), isNot(contains('did not accept'))));
+        await until(tester, () => s.status == SessionStatus.closed);
+        expect(said(s), contains('box answered, but did not accept the password or the code. If this worked before'));
+        expect(said(s), contains('Otherwise check the user name and the password.'));
+        // Either may have been the wrong one: neither is sent again unasked.
+        await tester.tap(find.byTooltip('Reconnect').hitTestable());
+        await tester.pump();
+        expect(await answer(tester, own, null), allOf(contains('Password:'), isNot(contains('did not accept'))));
+        expect(given, ['pw', 'pw', '1', 'bad', 'pw', '2']);
       }
       await closeHome(tester, sessions);
     }, skip: python == null);
   }
 
   test('only the account\'s own password is sent when a server asks', () {
-    for (final p in ['Password: ', '(current) UNIX password: ', "x@vscode's password: ", 'Password for newton@box:']) {
+    for (final p in ['Password: ', '(current) UNIX password: ', "x@vscode's password: ", 'Password for newton@box:', 'Password for me@new.code.example.org:']) {
       expect(asksPassword(p), isTrue, reason: p);
     }
     for (final p in ["One-time password (OATH) for `x': ", 'OTP password:', 'New password: ', 'Retype new password: ', 'Verification code: ', 'Password token:']) {
