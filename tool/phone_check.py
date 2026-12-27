@@ -237,8 +237,8 @@ def main():
                     return
                 time.sleep(0.3)
             missed.append(at)
-            print("WARNING: the keyboard took no notice of a tap", flush=True)
-            if len(missed) > 2:
+            print("::warning::The keyboard took no notice of a tap", flush=True)
+            if len(missed) > 1:
                 break  # too often for chance
         fail("the keyboard takes no notice of taps")
 

@@ -25,7 +25,8 @@ class _Messenger implements BinaryMessenger {
   final BinaryMessenger _real;
 
   static void _log(String channel, ByteData? data) {
-    if (channel != 'flutter/textinput' || data == null) return;
+    // Letters come as the first; Enter, and with some keyboards Backspace, as the second.
+    if (!const ['flutter/textinput', 'flutter/keyevent'].contains(channel) || data == null) return;
     debugPrint('PHONE HEARD ${utf8.decode(data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes))}');
   }
 
