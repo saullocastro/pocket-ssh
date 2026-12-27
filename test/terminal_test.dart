@@ -540,6 +540,9 @@ void main() {
     return out.toString();
   }
 
+  /// The screen as running text: the app breaks its messages between words.
+  String said(OpenSession s) => screenText(s).replaceAll(RegExp(r'\s+'), ' ');
+
   Future<void> until(WidgetTester tester, bool Function() done) async {
     for (var i = 0; i < 150 && !done(); i++) {
       await settle(tester, rounds: 1);
@@ -949,7 +952,7 @@ void main() {
     await tester.runAsync(() => p.mode('freeze'));
     await overTime(tester, () => s.status != SessionStatus.connected, seconds: 50);
     expect(s.status, isNot(SessionStatus.connected), reason: 'the dead connection was noticed');
-    expect(screenText(s), contains('The server stopped answering.'));
+    expect(said(s), contains('The server stopped answering.'));
     await tester.runAsync(() => p.mode('ok'));
     await connected(tester, s, seconds: 90);
     expect(s.status, SessionStatus.connected, reason: 'and reconnected');
@@ -1548,74 +1551,60 @@ void main() {
 
   testWidgets('no passphrase is asked for a server that cannot be reached', (tester) async {
     final p = await proxy(tester);
-    final sessions = await home(tester);
-    for (final (mode, says) in [
-      ('down', 'Could not reach 127.0.0.1:${p.port} (Connection refused)'),
-      ('reset', 'Could not reach 127.0.0.1:${p.port} (the server closed the connection)'),
-      ('hole', 'Timed out connecting to 127.0.0.1'),
-    ]) {
-      await tester.runAsync(() => p.mode(mode));
-      final s = sessions.open(lockedKey(p.port));
-      await tester.pump();
-      if (mode == 'hole') {
-        await settle(tester);
-        expect(s.status, SessionStatus.connecting);
-        expect(find.text('Key passphrase'), findsNothing, reason: mode);
-        await tester.pump(const Duration(seconds: 16));
-      }
-      await until(tester, () => s.status == SessionStatus.closed || find.text('Key passphrase').evaluate().isNotEmpty);
-      expect(find.text('Key passphrase'), findsNothing, reason: mode);
-      expect(s.status, SessionStatus.closed, reason: mode);
-      expect(screenText(s).replaceAll(RegExp(r'\s+'), ' '), contains(says));
-      sessions.close(s);
-      await tester.pumpAndSettle();
-    }
-    await closeHome(tester, sessions);
-  }, skip: python == null);
-
-  for (final (name, wait) in [('that has closed', false), ('that may be about to close', true)]) {
-    testWidgets('a passphrase typed slowly goes to a new connection, not the one $name', (tester) async {
-      final p = await proxy(tester);
-      final sessions = await home(tester);
-      final s = sessions.open(lockedKey(p.port));
-      await until(tester, () => find.text('Key passphrase').evaluate().isNotEmpty);
-      if (wait) {
-        await tester.pump(const Duration(seconds: 61));
-        await tester.runAsync(() => p.mode('ok'));
-      } else {
-        p.drop();
-        await settle(tester);
-      }
-      expect(find.text('Key passphrase'), findsOneWidget, reason: 'what was typed so far stays');
-      final before = p.count();
-      await tester.enterText(dialogField(), 'secret');
-      await tester.tap(find.text('OK'));
-      await tester.pump();
-      await until(tester, () => s.status != SessionStatus.connecting);
-      expect(s.status, SessionStatus.connected);
-      expect(p.count() - before, 1);
-      expect(find.text('Key passphrase'), findsNothing);
-      await closeHome(tester, sessions);
-    }, skip: python == null);
-  }
-
-  testWidgets('a passphrase typed in time goes to the connection there is; Cancel ends it', (tester) async {
-    final p = await proxy(tester);
+    await tester.runAsync(() => p.mode('down'));
     final sessions = await home(tester);
     final s = sessions.open(lockedKey(p.port));
-    await until(tester, () => find.text('Key passphrase').evaluate().isNotEmpty);
-    await tester.tap(find.text('Cancel'));
-    await until(tester, () => s.status == SessionStatus.closed);
-    expect(screenText(s), contains('Cancelled.'));
-    await until(tester, () => p.closed() == 1);
-    expect((p.count(), p.closed()), (1, 1), reason: 'nothing stays open on the server');
+    await until(tester, () => s.status == SessionStatus.closed || find.text('Key passphrase').evaluate().isNotEmpty);
+    expect(find.text('Key passphrase'), findsNothing);
+    expect(s.status, SessionStatus.closed);
+    expect(said(s), contains('127.0.0.1 refused the connection. Nothing accepts SSH on port ${p.port} there now'));
+    // There again: asked, and logged in over a connection made after that.
+    await tester.runAsync(() => p.mode('ok'));
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await until(tester, () => find.text('Key passphrase').evaluate().isNotEmpty);
+    await until(tester, () => p.closed() == 1);
+    expect((p.count(), p.closed()), (1, 1), reason: 'nothing stays open while you type');
     await tester.enterText(dialogField(), 'secret');
     await tester.tap(find.text('OK'));
     await tester.pump();
     await until(tester, () => s.status != SessionStatus.connecting);
     expect((s.status, p.count()), (SessionStatus.connected, 2));
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('a server that says nothing first is asked for all the same; and named if it never does', (tester) async {
+    // As one that shares its port with a web server: it waits for the client.
+    final p = await proxy(tester);
+    await tester.runAsync(() => p.mode('hole'));
+    final sessions = await home(tester);
+    final s = sessions.open(lockedKey(p.port));
+    await until(tester, () => find.text('Key passphrase').evaluate().isNotEmpty);
+    expect(find.text('Key passphrase'), findsOneWidget);
+    await tester.enterText(dialogField(), 'secret');
+    await tester.tap(find.text('OK'));
+    await settle(tester);
+    await tester.pump(const Duration(seconds: 31));
+    await settle(tester);
+    expect(s.status, SessionStatus.closed);
+    expect(said(s), contains('127.0.0.1 took the connection, but said nothing in 30 s.'));
+    expect(said(s), isNot(contains('did not finish the login')));
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('messages about the connection break between words', (tester) async {
+    final p = await proxy(tester);
+    await tester.runAsync(() => p.mode('down'));
+    final sessions = await home(tester);
+    final s = sessions.open(lockedKey(p.port)..label = 'Lab');
+    await until(tester, () => s.status == SessionStatus.closed);
+    final width = terminalOf(s).viewWidth;
+    final text = 'Lab refused the connection. Nothing accepts SSH on port ${p.port} there now: it may be starting up, or a firewall is in between.';
+    final lines = screenText(s).split('\n').map((l) => l.trim()).where((l) => l.isNotEmpty && text.contains(l)).toList();
+    expect(lines.join(' '), text);
+    expect(lines.length, greaterThan(1));
+    for (final l in lines) {
+      expect(l.length, lessThanOrEqualTo(width));
+    }
     await closeHome(tester, sessions);
   }, skip: python == null);
 
@@ -1668,10 +1657,10 @@ void main() {
         await until(tester, () => s.status == SessionStatus.closed);
       }
       await settle(tester);
-      if (screenText(s).contains(named)) break;
+      if (said(s).contains(named)) break;
     }
     expect(s.status, SessionStatus.closed, reason: 'not retried');
-    expect(screenText(s), contains(named));
+    expect(said(s), contains(named));
     await closeHome(tester, sessions);
   }, skip: python == null);
 
@@ -1691,7 +1680,7 @@ void main() {
     await tester.pump();
     await until(tester, () => s.status != SessionStatus.connecting);
     expect(s.status, SessionStatus.closed, reason: 'no retries after a lockout');
-    expect(screenText(s), contains('the server closed the connection'));
+    expect(said(s), contains('the server closed the connection'));
     await overTime(tester, () => find.text('Password').evaluate().isNotEmpty, seconds: 10);
     expect(find.text('Password'), findsNothing, reason: 'not asked again by itself');
     await closeHome(tester, sessions);

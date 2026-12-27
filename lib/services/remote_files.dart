@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show SocketException;
 import 'dart:math';
 import 'dart:typed_data';
 
@@ -499,6 +500,16 @@ class RemoteFiles {
   }
 
 }
+
+/// What [e], met while transferring files, says about the connection; null if
+/// it is about something else.
+String? connectionTrouble(Object e) => switch (e) {
+      ServerNotAnswering() => 'the server stopped answering',
+      SSHChannelRequestError() => 'this server has no file transfer (SFTP)',
+      SSHChannelOpenError() => 'the server refused another channel: it may allow too few at once, or only a terminal',
+      ConnectionLost() || SftpAbortError() || SSHError() || SocketException() => 'the connection was lost',
+      _ => null,
+    };
 
 /// The SSH connection ended during an operation.
 class ConnectionLost implements Exception {
