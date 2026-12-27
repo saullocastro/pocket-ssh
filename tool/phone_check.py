@@ -114,6 +114,11 @@ def gboard():
     return (re.findall(r"PHONE GBOARD (\w+)", adb("logcat", "-d", "-v", "raw", "-s", "flutter")) or ["never"])[-1]
 
 
+def field():
+    """The kind of field that the app last asked the keyboard for."""
+    return (re.findall(r"PHONE FIELD TextInputType\.(\w+)", adb("logcat", "-d", "-v", "raw", "-s", "flutter")) or ["none"])[-1]
+
+
 def told():
     """Whether there is a keyboard, and the room it takes, as the app was told."""
     return (re.findall(r"PHONE KEYBOARD (\w+ \S+)", adb("logcat", "-d", "-v", "raw", "-s", "flutter")) or ["never"])[-1]
@@ -222,6 +227,7 @@ def main():
     shot("1-keyboard")
     print("keyboard:", adb("shell", "settings get secure default_input_method"))
     expect("the app knows it is Google's", gboard, "true")
+    expect("and asks for a field in which it corrects nothing", field, "url")
     print(re.findall(r"inputType=\S+ imeOptions=\S+", adb("shell", "dumpsys input_method"))[:2])
     seen = nodes()
     print("nodes:", seen)
@@ -303,6 +309,7 @@ def main():
     for do in ("enable", "set"):
         print(adb("shell", "ime %s %s/.FloatingKeyboard" % (do, APP)))
     expect("the app hears of another keyboard", gboard, "false")
+    expect("and asks for a text field", field, "text")
     floating()
     if APP in adb("logcat", "-d", "-b", "crash"):
         fail("it crashed")

@@ -31,7 +31,16 @@ class _Messenger implements BinaryMessenger {
   }
 
   @override
-  Future<ByteData?>? send(String channel, ByteData? message) => _real.send(channel, message);
+  Future<ByteData?>? send(String channel, ByteData? message) {
+    if (channel == SystemChannels.textInput.name) {
+      final call = SystemChannels.textInput.codec.decodeMethodCall(message);
+      if (call.method == 'TextInput.setClient') {
+        final type = ((call.arguments as List)[1] as Map)['inputType'] as Map;
+        debugPrint('PHONE FIELD ${type['name']}');
+      }
+    }
+    return _real.send(channel, message);
+  }
 
   @override
   void setMessageHandler(String channel, MessageHandler? handler) =>

@@ -75,12 +75,17 @@ def main() -> None:
         sys.exit("flutter was not found on PATH. Install Flutter first: https://docs.flutter.dev/get-started/install")
 
     # flutter create only adds missing files; it leaves lib/, pubspec.yaml etc. alone.
+    # But it takes the newest library versions that pubspec.yaml allows: keep
+    # those in pubspec.lock, which are the ones that were tested.
+    lock = ROOT / "pubspec.lock"
+    versions = lock.read_bytes()
     subprocess.run(
         [flutter, "create", ".", "--project-name", "pocket_ssh", "--org", ORG,
          "--platforms", "android,ios"],
         cwd=ROOT,
         check=True,
     )
+    lock.write_bytes(versions)
 
     # Android: release builds need the INTERNET permission (debug builds get it
     # automatically, which hides the problem until you build a release APK).
