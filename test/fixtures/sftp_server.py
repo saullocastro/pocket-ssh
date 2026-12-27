@@ -12,6 +12,8 @@ Listens on 127.0.0.1 on a free port, accepts user "test" with password
 --demo FILE       answer a shell request with the text in FILE (\\e is ESC),
                   then wait; used for the store screenshots. Accepts any
                   user name, and prints "HOSTKEY <type> <key>".
+--auth WAY        log in with a password (as usual), only with a key (none
+                  is accepted), or only with the code 123456
 --port N          listen on port N instead of a free one
 --screens DIR     answer a shell request with the text in DIR/<user>.txt
                   (as --demo), and print each piece of input the client
@@ -26,6 +28,7 @@ import asyncssh.sftp
 
 
 ANY_USER = False  # --demo: any user name, with password "pw"
+AUTH = "password"  # --auth
 
 
 class Server(asyncssh.SSHServer):
@@ -33,7 +36,19 @@ class Server(asyncssh.SSHServer):
         return True
 
     def password_auth_supported(self):
-        return True
+        return AUTH == "password"
+
+    def public_key_auth_supported(self):
+        return AUTH == "key"
+
+    def kbdint_auth_supported(self):
+        return AUTH == "code" or NotImplemented
+
+    def get_kbdint_challenge(self, username, lang, submethods):
+        return "", "", "", [("Verification code: ", False)]
+
+    def validate_kbdint_response(self, username, responses):
+        return responses == ["123456"]
 
     def validate_password(self, username, password):
         return (ANY_USER or username == "test") and password == "pw"
@@ -111,6 +126,8 @@ async def main(args):
     if args.plain_rename:
         handler = asyncssh.sftp.SFTPServerHandler
         handler._extensions = [e for e in handler._extensions if e[0] != b"posix-rename@openssh.com"]
+    global AUTH
+    AUTH = args.auth
     cls = sftp_class(args.rename_delay)
     key = asyncssh.generate_private_key("ssh-ed25519")
     extra = {}
@@ -154,6 +171,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("root")
     parser.add_argument("--kex")
+    parser.add_argument("--auth", choices=["password", "key", "code"], default="password")
     parser.add_argument("--login-timeout", type=float)
     parser.add_argument("--max-auth-tries", type=int)
     parser.add_argument("--plain-rename", action="store_true")

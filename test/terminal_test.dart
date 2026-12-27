@@ -1726,6 +1726,87 @@ void main() {
     await closeHome(tester, sessions);
   }, skip: python == null);
 
+  /// Answers the question titled [title] with [text]; what it said.
+  Future<String> answer(WidgetTester tester, String title, String? text) async {
+    await until(tester, () => find.text(title).evaluate().isNotEmpty);
+    final asked = tester
+        .widgetList<Text>(find.descendant(of: find.byType(AlertDialog), matching: find.byType(Text)))
+        .map((t) => t.data ?? '')
+        .join('|');
+    if (text != null) await tester.enterText(dialogField(), text);
+    await tester.tap(find.text(text == null ? 'Cancel' : 'OK'));
+    await tester.pumpAndSettle();
+    return asked;
+  }
+
+  testWidgets('a refused password is said to be refused by the server, and not tried again unasked', (tester) async {
+    final port = await extraServer(tester, ['--max-auth-tries', '20'], trust: true);
+    final sessions = await home(tester);
+    final s = sessions.open(Host(id: 'h-pw', label: 'box', hostname: '127.0.0.1', port: port, username: 'shell'));
+    expect(await answer(tester, 'Password', 'one'), isNot(contains('did not accept')));
+    expect(await answer(tester, 'Password', 'two'), contains('The server did not accept the password. Try again.'));
+    // Three times as a password; then the server asks in its own way.
+    for (var i = 0; i < 6 && s.status == SessionStatus.connecting; i++) {
+      await until(tester, () => find.byType(AlertDialog).evaluate().isNotEmpty || s.status != SessionStatus.connecting);
+      if (find.byType(AlertDialog).evaluate().isEmpty) break;
+      await tester.enterText(dialogField(), 'more');
+      await tester.tap(find.text('OK'));
+      await tester.pumpAndSettle();
+    }
+    await until(tester, () => s.status == SessionStatus.closed);
+    expect(said(s), contains('box answered, but did not accept the login with the password. If this worked before'));
+    expect(said(s), contains('Otherwise check the user name and the password.'));
+    expect(said(s), isNot(contains('key.')), reason: 'no key was used');
+    // Reconnecting asks at once, without the refused one going first.
+    await tester.tap(find.byTooltip('Reconnect').hitTestable());
+    await tester.pump();
+    expect(await answer(tester, 'Password', 'pw'), isNot(contains('did not accept')));
+    await until(tester, () => s.status == SessionStatus.connected);
+    expect(s.status, SessionStatus.connected);
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('cancelling the password is no failed login, and asks nothing more', (tester) async {
+    final port = await extraServer(tester, [], trust: true);
+    final sessions = await home(tester);
+    final s = sessions.open(Host(id: 'h-pw', hostname: '127.0.0.1', port: port, username: 'shell'));
+    await answer(tester, 'Password', null);
+    await until(tester, () => s.status == SessionStatus.closed || find.byType(AlertDialog).evaluate().isNotEmpty);
+    expect(find.byType(AlertDialog), findsNothing, reason: 'not asked in another way');
+    expect(said(s), contains('Cancelled.'));
+    expect(said(s), isNot(contains('did not accept')));
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('a refused key, no key at all and a refused code are told apart', (tester) async {
+    final keys = await extraServer(tester, ['--auth', 'key'], trust: true);
+    final code = await extraServer(tester, ['--auth', 'code'], trust: true);
+    final sessions = await home(tester);
+    var s = sessions.open(Host(id: 'h-1', label: 'box', hostname: '127.0.0.1', port: keys, username: 'shell',
+        auth: AuthMethod.key, privateKey: encryptedKey));
+    await answer(tester, 'Key passphrase', 'secret');
+    await until(tester, () => s.status == SessionStatus.closed);
+    expect(said(s), contains('box answered, but did not accept the login with the key. It takes no password.'));
+    expect(said(s), contains('accounts or home folders'));
+    expect(said(s), contains('Otherwise check the user name and the key.'));
+
+    s = sessions.open(Host(id: 'h-2', label: 'box', hostname: '127.0.0.1', port: keys, username: 'shell'));
+    await tester.pump();
+    await until(tester, () => s.status == SessionStatus.closed || find.byType(AlertDialog).evaluate().isNotEmpty);
+    expect(find.byType(AlertDialog), findsNothing, reason: 'no password is asked for in vain');
+    expect(said(s), contains('box does not take a password, and this host has no key.'));
+
+    s = sessions.open(Host(id: 'h-3', label: 'box', hostname: '127.0.0.1', port: code, username: 'shell'));
+    await tester.pump();
+    expect(await answer(tester, 'shell@127.0.0.1:$code', '1'), isNot(contains('did not accept')));
+    expect(await answer(tester, 'shell@127.0.0.1:$code', '2'), contains('did not accept the answer'));
+    await answer(tester, 'shell@127.0.0.1:$code', '3');
+    await until(tester, () => s.status == SessionStatus.closed);
+    expect(said(s), contains('did not accept the login with your answers.'));
+    expect(said(s), contains('Otherwise check the user name.'));
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
   testWidgets('the login timeout starts afresh once a question is answered', (tester) async {
     final p = await proxy(tester);
     final sessions = await home(tester);
