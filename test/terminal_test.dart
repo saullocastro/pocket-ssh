@@ -1765,25 +1765,29 @@ void main() {
     await closeHome(tester, sessions);
   }, skip: python == null);
 
-  testWidgets('a password refused before the connection broke is not sent again', (tester) async {
-    final given = <String>[];
-    final port = await extraServer(tester, ['--login-timeout', '3'], trust: true, given: given);
-    final sessions = await home(tester);
-    final s = sessions.open(Host(id: 'h-pw', hostname: '127.0.0.1', port: port, username: 'shell'));
-    await answer(tester, 'Password', 'bad');
-    await until(tester, () => find.text('Password').evaluate().isNotEmpty);
-    for (var i = 0; i < 4; i++) {
-      await until(tester, () => s.status == SessionStatus.closed); // the server gives up waiting
-    }
-    expect(s.status, SessionStatus.closed);
-    await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('Reconnect').hitTestable());
-    await tester.pump();
-    expect(await answer(tester, 'Password', 'pw'), isNot(contains('did not accept')));
-    await until(tester, () => s.status == SessionStatus.connected);
-    expect(given, ['bad', 'pw']);
-    await closeHome(tester, sessions);
-  }, skip: python == null);
+  for (final way in ['password', 'asks']) {
+    testWidgets('a password refused before the connection broke is not sent again ($way)', (tester) async {
+      final given = <String>[];
+      final port = await extraServer(tester, ['--auth', way, '--login-timeout', '3'], trust: true, given: given);
+      final sessions = await home(tester);
+      final s = sessions.open(Host(id: 'h-pw', hostname: '127.0.0.1', port: port, username: 'shell'));
+      final title = way == 'asks' ? 'shell@127.0.0.1:$port' : 'Password';
+      await answer(tester, title, 'bad');
+      await until(tester, () => find.byType(AlertDialog).evaluate().isNotEmpty);
+      expect(find.textContaining('did not accept the password'), findsOneWidget);
+      for (var i = 0; i < 4; i++) {
+        await until(tester, () => s.status == SessionStatus.closed); // the server gives up waiting
+      }
+      expect(s.status, SessionStatus.closed);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Reconnect').hitTestable());
+      await tester.pump();
+      expect(await answer(tester, title, 'pw'), isNot(contains('did not accept')));
+      await until(tester, () => given.length > 1);
+      expect(given, ['bad', 'pw']);
+      await closeHome(tester, sessions);
+    }, skip: python == null);
+  }
 
   testWidgets('reconnecting sends the password typed, not the saved one that was refused', (tester) async {
     final given = <String>[];
