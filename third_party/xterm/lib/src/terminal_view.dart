@@ -1,4 +1,5 @@
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -257,8 +258,7 @@ class TerminalViewState extends State<TerminalView> {
         key: _customTextEditKey,
         focusNode: _focusNode,
         autofocus: widget.autofocus,
-        // Pocket SSH: Android keyboards suggest nothing in an e-mail field.
-        inputType: widget.suggestions ? TextInputType.text : widget.keyboardType,
+        inputType: widget.suggestions ? _suggestingType : widget.keyboardType,
         suggestions: widget.suggestions,
         keyboardAppearance: widget.keyboardAppearance,
         deleteDetection: widget.deleteDetection,
@@ -384,6 +384,13 @@ class TerminalViewState extends State<TerminalView> {
   bool get hasInputConnection {
     return _customTextEditKey.currentState?.hasInputConnection == true;
   }
+
+  /// Pocket SSH: the kind of field that has suggestions. In a plain text
+  /// field Gboard corrects words when a space follows, though it is asked not
+  /// to. In one for web addresses it suggests and takes swipes, but changes
+  /// nothing by itself. (An iPhone's keyboard for those has no space bar.)
+  static TextInputType get _suggestingType =>
+      defaultTargetPlatform == TargetPlatform.android ? TextInputType.url : TextInputType.text;
 
   void _onInsert(String text) {
     final key = charToTerminalKey(text.trim());

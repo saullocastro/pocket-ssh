@@ -1898,7 +1898,7 @@ void main() {
     expect(find.byTooltip('Hide keyboard'), findsOneWidget);
     expect(tester.testTextInput.hasAnyClients, isTrue);
 
-    tester.testTextInput.enterText('  ls'); // xterm's two spaces, then the text
+    tester.testTextInput.enterText('. ls'); // what xterm keeps there, then the text
     await settle(tester);
     expect(sent('shell'), 'ls');
 
@@ -2024,29 +2024,29 @@ void main() {
     await tester.pumpAndSettle();
     expect(config()['enableSuggestions'], isTrue);
 
-    keyboard('  cd ind', from: 5); // in the middle of a word
+    keyboard('. cd ind', from: 5); // in the middle of a word
     await tester.tap(find.text('Tab'));
     await settle(tester);
     expect(sent('shell'), 'cd ind\t');
     await later();
-    keyboard('  sr', from: 2);
-    keyboard('  src ');
+    keyboard('. sr', from: 2);
+    keyboard('. src ');
     await settle(tester);
     expect(sent('shell'), 'cd ind\tsrc ', reason: 'nothing of the word before Tab comes again');
 
     // Ctrl takes the first letter, and that is no letter on the line.
     await tester.tap(find.text('Ctrl'));
     await tester.pump();
-    keyboard('  src c', from: 6);
+    keyboard('. src c', from: 6);
     await settle(tester);
     expect(sent('shell'), 'cd ind\tsrc \x03');
     await later();
-    keyboard('  ls', from: 2);
+    keyboard('. ls', from: 2);
     await tester.testTextInput.receiveAction(TextInputAction.newline);
     await settle(tester);
     expect(sent('shell'), 'cd ind\tsrc \x03ls\r');
     await later();
-    keyboard('  l');
+    keyboard('. l');
     await settle(tester);
     expect(sent('shell'), 'cd ind\tsrc \x03ls\rl');
 
@@ -2054,18 +2054,18 @@ void main() {
     // add. They wait for a key: a whole word is none.
     for (final (key, code) in [('Alt', '\x1bb'), ('Ctrl', '\x02')]) {
       await later();
-      keyboard('  hello');
+      keyboard('. hello');
       await settle(tester);
       final before = sent('shell');
       expect(before, endsWith('hello'));
       await tester.tap(find.text(key));
       await tester.pump();
-      expect((tester.testTextInput.log.lastWhere((c) => c.method == 'TextInput.setEditingState').arguments as Map)['text'], '  ');
+      expect((tester.testTextInput.log.lastWhere((c) => c.method == 'TextInput.setEditingState').arguments as Map)['text'], '. ');
       await later();
       tester.testTextInput.log.clear();
-      keyboard('  please ');
+      keyboard('. please ');
       expect(tester.testTextInput.log, isEmpty, reason: 'the word is still the one on the line');
-      keyboard('  please b', from: 9);
+      keyboard('. please b', from: 9);
       await settle(tester);
       expect(sent('shell'), '${before}please $code');
     }
@@ -2090,7 +2090,7 @@ void main() {
     await open(tester, 'mouse');
     await tester.tap(find.byTooltip('Show keyboard'));
     await tester.pumpAndSettle();
-    tester.testTextInput.enterText('  fix the bug');
+    tester.testTextInput.enterText('. fix the bug');
     await settle(tester);
     tester.testTextInput.log.clear();
     await tester.drag(terminal(), const Offset(0, 200));
@@ -2101,7 +2101,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 500));
     await settle(tester);
     expect(sent('mouse'), contains('\x1b[<0;'));
-    expect(keyboardText(), '  ');
+    expect(keyboardText(), '. ');
     await close(tester);
   }, skip: python == null);
 
@@ -2111,7 +2111,7 @@ void main() {
     final s = await throughProxy(tester, sessions, p.port);
     await tester.tap(find.byTooltip('Show keyboard').hitTestable());
     await tester.pumpAndSettle();
-    tester.testTextInput.enterText('  hel');
+    tester.testTextInput.enterText('. hel');
     await settle(tester, rounds: 2);
     String keyboardText() => (tester.testTextInput.log.lastWhere((c) => c.method == 'TextInput.setEditingState').arguments as Map)['text'] as String;
     tester.testTextInput.log.removeWhere((c) => c.method == 'TextInput.setEditingState');
@@ -2120,7 +2120,7 @@ void main() {
     await connected(tester, s);
     expect(s.status, SessionStatus.connected);
     expect(find.byTooltip('Hide keyboard').hitTestable(), findsOneWidget, reason: 'the keyboard stayed open');
-    expect(keyboardText(), '  ', reason: 'the new shell never got "hel"');
+    expect(keyboardText(), '. ', reason: 'the new shell never got "hel"');
     await closeHome(tester, sessions);
   }, skip: python == null);
 
@@ -2161,14 +2161,14 @@ void main() {
     t.write('\r\n\$ ');
     for (var i = 0; i < 3; i++) {
       await tester.pump(const Duration(milliseconds: 400));
-      tester.testTextInput.enterText('  l');
+      tester.testTextInput.enterText('. l');
     }
     expect(config()['enableSuggestions'], isFalse);
     await tester.pump(const Duration(milliseconds: 600));
     await tester.pump();
     expect(config()['enableSuggestions'], isTrue);
     // A question that the user writes is no prompt.
-    tester.testTextInput.enterText('  about the token: ');
+    tester.testTextInput.enterText('. about the token: ');
     t.write('about the token: ');
     await tester.pumpAndSettle();
     expect(config()['enableSuggestions'], isTrue);

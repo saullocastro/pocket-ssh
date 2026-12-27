@@ -210,9 +210,12 @@ class CustomTextEditState extends State<CustomTextEdit> with TextInputClient {
   }
 
   TextEditingValue get _initEditingState => widget.deleteDetection
-      ? const TextEditingValue(
-          text: '  ',
-          selection: TextSelection.collapsed(offset: 2),
+      ? TextEditingValue(
+          // Pocket SSH: after blanks alone, Gboard at first takes the blanks
+          // for a part of the word and suggests little; after the end of a
+          // sentence it doesn't.
+          text: widget.suggestions && defaultTargetPlatform == TargetPlatform.android ? '. ' : '  ',
+          selection: const TextSelection.collapsed(offset: 2),
         )
       : const TextEditingValue(
           text: '',

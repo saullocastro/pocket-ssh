@@ -254,6 +254,7 @@ def main():
     time.sleep(2)
     shot("2-suggestions")
     seen = nodes()
+    # Without a blank before it, or it took what the app has there for a part of the word.
     offered = [(n, x, y) for n, x, y in seen if y < keys["h"][1] - 250 and re.fullmatch(r"hel\w+", n, re.I)]
     print("offered:", offered)
     if not offered:
@@ -276,6 +277,12 @@ def main():
     word("low")
     press(enter)
     expect("Enter in the middle of a word", lambda: sent().split("\r")[-2:], ["low", ""])
+    # Words that it would correct in other fields.
+    keys[" "], keys["\r"] = space, enter
+    for text in ("teh ", "git comit ", "recieve ", " ls ", "./teh "):
+        word(text)
+        expect("typed as it is", lambda: sent().split("\r")[-1], text)
+        word("\r")
     # A swipe from letter to letter.
     path = [keys[c] for c in "world"]
     steps = ["input motionevent DOWN %d %d" % path[0]]

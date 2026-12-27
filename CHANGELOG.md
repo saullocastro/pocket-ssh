@@ -4,6 +4,7 @@ Newest first. Each `## X.Y.Z (date)` section becomes the notes of the GitHub Rel
 
 ## 1.7.4 (2026-12-27)
 
+- **The keyboard no longer changes words in the terminal by itself** (Android). With *Word suggestions* on, Google's keyboard could correct a word when you pressed space, such as `pyton` to `python`, although the app asked it not to. It still suggests words and takes swipes, also right after it opens. The keyboard now has a `/` where the comma was; the comma is under `?123`. Pressing space twice after a word still makes a full stop, unless you turn that off in the keyboard's settings.
 - **The passphrase of a key is asked for only once the server can be reached.** Before, the app asked first and connected afterwards, so you typed it even for a server that was off, or that needs a VPN you had not turned on.
 - **Clearer messages when a connection fails.** Instead of the system's words, the app says what is known and what may help: that a server doesn't answer (it may be off, or need a VPN), that its address isn't found, that it refuses the connection, that the phone has no way to it, or that it takes the connection but says nothing. They break between words. File transfer and attaching no longer show internal error names.
 - About names the authors with what each of them did.
