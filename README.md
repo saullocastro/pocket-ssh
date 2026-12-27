@@ -66,6 +66,11 @@ flutter build ios --release       # iPhone (then archive/sign in Xcode)
 - It adds the Android `INTERNET` permission. Without it, release builds can't open connections.
 - It sets the app name to "Pocket SSH".
 - It adds the iOS local-network permission text, which you need for servers on your LAN.
+- It keeps the app's data out of Android's backups.
+- It lets Android tell the app about the keyboard: whether one is open, and which one it is.
+- It sets up the icon and, if there is a key, the signing.
+
+The library versions stay those of `pubspec.lock`.
 
 Tests: `flutter test`. The SFTP tests also run against a local SSH server when `POCKET_SSH_TEST_PYTHON` points to a Python that has [asyncssh](https://pypi.org/project/asyncssh/), for example `python3 -m venv .venv && .venv/bin/pip install asyncssh && POCKET_SSH_TEST_PYTHON=.venv/bin/python flutter test`.
 

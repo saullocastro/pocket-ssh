@@ -31,6 +31,17 @@ enum _Status { connecting, connected, closed }
 
 enum _KeyChoice { cancel, once, save }
 
+/// What the server is given, or asks for, during a login.
+enum _Given { key, password, answer }
+
+final _notThePassword = RegExp(r'one[- ]?time|\b(otp|oath|code|token|verification|new|retype|repeat)\b', caseSensitive: false);
+
+/// Whether a server's own question asks for the account's password, which
+/// may be sent if it is known: not for a one-time or a new one. (The name in
+/// "Password for me@code.example.org:" says nothing of that.)
+bool asksPassword(String prompt) =>
+    prompt.toLowerCase().contains('password') && !_notThePassword.hasMatch(prompt.replaceAll(RegExp(r'\S+@\S+'), ''));
+
 /// Whether the screen should be kept on: the option is on, the app is
 /// visible (in front, or beside another app in split screen), and the
 /// session is open or about to reconnect by itself. Once the session has
@@ -151,9 +162,21 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
   /// Each connection attempt gets a number, so callbacks from an older
   /// connection are ignored after a reconnect or disconnect.
   int _generation = 0;
-  bool _savedPasswordTried = false;
 
-  /// Password typed in this session, reused when reconnecting.
+  /// Whether the password known at the start of this login (saved, or typed
+  /// earlier) was sent: after that, one is always asked for.
+  bool _knownPasswordTried = false;
+
+  /// What the server was given in the current step of this login: what it
+  /// refuses, if it does. More than one thing if it asked for a password and
+  /// a code in one go, as it doesn't say which of them was wrong.
+  final _given = <_Given>{};
+  int _passwordsSent = 0;
+  final _answered = <String>{}; // its own questions, in this go
+  bool _questionCancelled = false;
+
+  /// Password typed in this session, reused when reconnecting, unless the
+  /// server refused it.
   String? _typedPassword;
   String? _typedPassphrase;
 
@@ -456,7 +479,8 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
       if (_title == old.host.title) _title = widget.host.title;
       _keepScreenOn = widget.host.keepScreenOn;
       // A password typed for the old server or user is not for the new.
-      if (!_sameLogin(old.host, widget.host)) _typedPassword = null;
+      // And a new saved one comes before one typed.
+      if (!_sameLogin(old.host, widget.host) || old.host.password != widget.host.password) _typedPassword = null;
       if (old.host.privateKey != widget.host.privateKey) _typedPassphrase = null;
       _syncWakelock();
       _report();
@@ -1081,12 +1105,15 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     _retryTimer?.cancel();
     _stopCountdown();
     _userClosed = false;
-    _savedPasswordTried = false;
+    _knownPasswordTried = _questionCancelled = false;
+    _passwordsSent = 0;
+    _answered.clear();
+    _given.clear();
     setState(() => _status = _Status.connecting);
     _report();
     _syncWakelock();
     _terminal.cancelSequence(); // of the connection before
-    _write('\x1b[90mConnecting to ${_attempt.hostname}:${_attempt.port}…\x1b[0m\r\n');
+    _say('Connecting to ${_attempt.hostname}:${_attempt.port}…');
 
     SSHClient? client;
     try {
@@ -1112,6 +1139,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
         return;
       }
 
+      if (identities != null && identities.isNotEmpty) _given.add(_Given.key);
       client = SSHClient(
         socket,
         username: _attempt.username,
@@ -1122,6 +1150,14 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
         ),
         onVerifyHostKeyBlob: (type, fingerprint, hostKey) =>
             _verifyHostKey(known, fingerprint, hostKey),
+        // First ask which ways the server takes, as ssh does: no password
+        // is asked for, or sent, that it has no use for.
+        preferredAuthMethods: const [
+          SSHAuthMethod.none,
+          SSHAuthMethod.publicKey,
+          SSHAuthMethod.password,
+          SSHAuthMethod.keyboardInteractive,
+        ],
         onPasswordRequest: _passwordRequest,
         onUserInfoRequest: _userInfoRequest,
         onUserauthBanner: (banner) =>
@@ -1243,6 +1279,13 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
           e is SSHKeyDecodeError) {
         _loggedInOnce = false;
       }
+      // Refused: not to be sent again unasked. (Not when it was accepted, and
+      // the server then asked for more.)
+      if (!_questionCancelled &&
+          _given.contains(_Given.password) &&
+          (e is SSHAuthFailError || (e is SSHAuthAbortError && e.reason is SSHDisconnectError))) {
+        _typedPassword = null;
+      }
       _onClosed(gen, _describe(e), error: true);
     }
   }
@@ -1283,12 +1326,12 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
       _ctrl = false;
       _alt = false;
     });
-    final color = error ? '31' : '90';
     _terminal.cancelSequence(); // cut off with the connection
-    _write('\r\n\x1b[${color}m${_wrapped(message)}\x1b[0m\r\n');
+    _write('\r\n');
+    _say(message, color: error ? 31 : 90);
     if (_canAutoReconnect && _visible && _retries < _retryDelays.length) {
       final delay = _retryDelays[_retries++];
-      _write('\x1b[90mReconnecting in $delay s… (press Enter or tap ⟳ to retry now)\x1b[0m\r\n');
+      _say('Reconnecting in $delay s… (press Enter or tap ⟳ to retry now)');
       _retryTimer = Timer(Duration(seconds: delay), () {
         _stopCountdown();
         if (mounted && _status == _Status.closed && _canAutoReconnect) _connect();
@@ -1301,7 +1344,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
       // Files asked for: not to pop up over the terminal after some much
       // later login.
       _filesAfterLogin = false;
-      _write('\x1b[90mPress Enter or tap ⟳ to reconnect.\x1b[0m\r\n');
+      _say('Press Enter or tap ⟳ to reconnect.');
     }
     _report();
     _syncWakelock();
@@ -1365,11 +1408,38 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
   String _silent(Duration time) => '$_server took the connection, but said nothing in ${time.inSeconds} s. '
       '${_loggedInOnce ? 'It may be overloaded, or the network was cut off.' : 'It may be starting up or overloaded, or port ${_attempt.port} is not for SSH.'}';
 
+  /// What to say of a login that the server refused. Only what it was given
+  /// in the last step is sure to be refused: the steps before may have been
+  /// accepted.
+  String get _refused {
+    if (_given.isEmpty) {
+      return '$_server does not take a password, and this host has no key. Edit the host to add the key that the server knows.';
+    }
+    final what = _given.contains(_Given.password)
+        ? 'the password${_given.contains(_Given.answer) ? ' or the code' : ''}'
+        : _given.contains(_Given.answer)
+            ? 'the answer'
+            : 'the key';
+    return '$_server answered, but did not accept $what.${what == 'the key' ? ' It takes no password.' : ''} $_refusedHint';
+  }
+
+  /// What may be behind it.
+  String get _refusedHint {
+    final check = [
+      'the user name',
+      if (_attempt.auth == AuthMethod.key && (_attempt.privateKey ?? '').trim().isNotEmpty) 'the key',
+      if (_given.contains(_Given.password)) 'the password',
+    ];
+    return 'If this worked before, the server itself may have a problem, such as accounts or home folders that it can\'t get to. '
+        'Otherwise check ${_list(check)}.';
+  }
+
+  static String _list(List<String> of) =>
+      of.length == 1 ? of.single : '${of.take(of.length - 1).join(', ')} and ${of.last}';
+
   String _describe(Object e) {
     if (e is _Cancelled) return 'Cancelled.';
-    if (e is SSHAuthFailError) {
-      return 'Authentication failed. Check the username, password or key.';
-    }
+    if (e is SSHAuthFailError) return _questionCancelled ? 'Cancelled.' : _refused;
     if (e is SSHAuthAbortError && e.reason is SSHHostkeyError) {
       return 'Host key not accepted. Connection closed.';
     }
@@ -1377,7 +1447,9 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
       final reason = e.reason;
       // The server's own words, when it said why.
       if (reason is SSHDisconnectError && reason.message.trim().isNotEmpty) {
-        return 'Login did not complete: the server closed the connection (${reason.message.trim()}).';
+        final message = reason.message.trim();
+        return 'Login did not complete: the server closed the connection ($message).'
+            '${message.toLowerCase().contains('too many') && _given.isNotEmpty ? ' $_refusedHint' : ''}';
       }
       // The secure connection could not be set up (no key exchange or
       // cipher in common, say): what went wrong.
@@ -1440,15 +1512,41 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     return SSHKeyPair.fromPem(pem, passphrase);
   }
 
-  String? get _knownPassword => _attempt.password ?? _typedPassword;
+  /// The one typed is the newer one: the saved one was refused, or there is
+  /// none.
+  String? get _knownPassword => _typedPassword ?? _attempt.password;
+
+  /// The password known at the start, the first time it is asked for.
+  String? _takeKnownPassword() {
+    if (_knownPasswordTried) return null;
+    _knownPasswordTried = true;
+    return _knownPassword;
+  }
 
   Future<String?> _passwordRequest() async {
-    if (!_savedPasswordTried && _knownPassword != null) {
-      _savedPasswordTried = true;
-      return _knownPassword;
+    if (_questionCancelled) return null;
+    _given
+      ..clear()
+      ..add(_Given.password);
+    // Asked again: the server refused the one before.
+    final again = _passwordsSent > 0;
+    if (again) _typedPassword = null;
+    final known = _takeKnownPassword();
+    if (known != null) {
+      _passwordsSent++;
+      return known;
     }
-    final p = await _askText(title: 'Password', message: _attempt.address);
-    if (p != null && _sameLogin(_attempt, h)) _typedPassword = p;
+    final gen = _generation;
+    final p = await _askText(
+      title: 'Password',
+      message: '${_attempt.address}${again ? '\nThe server did not accept the password. Try again.' : ''}',
+    );
+    // Of an attempt given up meanwhile: no matter for the one after it.
+    if (gen != _generation) return null;
+    _questionCancelled = p == null;
+    if (p == null) return null;
+    _passwordsSent++;
+    if (_sameLogin(_attempt, h)) _typedPassword = p;
     return p;
   }
 
@@ -1460,23 +1558,42 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
   /// Keyboard-interactive login (used by many servers for passwords and
   /// for one-time codes).
   Future<List<String>?> _userInfoRequest(SSHUserInfoRequest request) async {
+    if (_questionCancelled) return null; // not asked in another way
+    final gen = _generation;
     final answers = <String>[];
     for (final prompt in request.prompts) {
-      final isPassword = !prompt.echo &&
-          prompt.promptText.toLowerCase().contains('password');
-      if (isPassword && !_savedPasswordTried && _knownPassword != null) {
-        _savedPasswordTried = true;
-        answers.add(_knownPassword!);
+      final isPassword = !prompt.echo && asksPassword(prompt.promptText);
+      // The same question again: the server refused what it was given, and
+      // starts over.
+      String? refused;
+      if (_answered.contains(prompt.promptText)) {
+        final password = _given.contains(_Given.password);
+        if (password) _typedPassword = null;
+        refused = password && _given.contains(_Given.answer)
+            ? 'The server did not accept the password or the code. Try again from the start.'
+            : 'The server did not accept the ${password ? 'password' : 'answer'}. Try again.';
+        _answered.clear();
+      }
+      if (_answered.isEmpty) _given.clear(); // the steps before are done
+      _answered.add(prompt.promptText);
+      _given.add(isPassword ? _Given.password : _Given.answer);
+      final known = isPassword ? _takeKnownPassword() : null;
+      if (known != null) {
+        answers.add(known);
         continue;
       }
-      final message = [request.instruction.trim(), prompt.promptText.trim()]
-          .where((s) => s.isNotEmpty)
-          .join('\n');
+      final message = [
+        request.instruction.trim(),
+        ?refused,
+        prompt.promptText.trim(),
+      ].where((s) => s.isNotEmpty).join('\n');
       final answer = await _askText(
         title: request.name.trim().isEmpty ? _attempt.address : request.name.trim(),
         message: message,
         obscure: !prompt.echo,
       );
+      if (gen != _generation) return null;
+      _questionCancelled = answer == null;
       if (answer == null) return null;
       if (isPassword && _sameLogin(_attempt, h)) _typedPassword = answer;
       answers.add(answer);
@@ -1496,7 +1613,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
       case SSHKnownHostStatus.known:
         return true;
       case SSHKnownHostStatus.revoked:
-        _write('\x1b[31mThe host key of ${_attempt.hostname} has been revoked.\x1b[0m\r\n');
+        _say('The host key of ${_attempt.hostname} has been revoked.', color: 31);
         return false;
       case SSHKnownHostStatus.unknown:
       case SSHKnownHostStatus.changed:
@@ -1520,7 +1637,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
       if (text.isNotEmpty && !text.endsWith('\n')) text += '\n';
       await Store.saveKnownHosts('$text$line\n');
     } catch (e) {
-      _write('\x1b[33mCould not save the host key: $e\x1b[0m\r\n');
+      _say('Could not save the host key: $e', color: 33);
     }
   }
 
@@ -1928,6 +2045,9 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
   // --------------------------------------------------------------- dialogs
 
   void _write(String text) => _terminal.write(text);
+
+  /// Writes [text], the app's own, on lines of its own; grey unless [color].
+  void _say(String text, {int color = 90}) => _write('\x1b[${color}m${_wrapped(text)}\x1b[0m\r\n');
 
   /// The compose bar and the keys row, so messages don't cover them.
   final _bottomBars = GlobalKey();
@@ -2347,7 +2467,8 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
                     await _showLinks();
                   case 'disconnect':
                     _disconnect();
-                    _write('\r\n\x1b[90mDisconnected.\x1b[0m\r\n');
+                    _write('\r\n');
+                    _say('Disconnected.');
                   case 'close':
                     await _closeSession();
                 }
