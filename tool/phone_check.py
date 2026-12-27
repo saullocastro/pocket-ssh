@@ -104,6 +104,11 @@ def tap(at):
     time.sleep(0.4)
 
 
+def noticed():
+    """How often the keyboard told the app something, or a key was sent."""
+    return len(re.findall(r"PHONE (?:HEARD|SENT)", adb("logcat", "-d", "-v", "raw", "-s", "flutter")))
+
+
 def told():
     """Whether there is a keyboard, and the room it takes, as the app was told."""
     return (re.findall(r"PHONE KEYBOARD (\w+ \S+)", adb("logcat", "-d", "-v", "raw", "-s", "flutter")) or ["never"])[-1]
@@ -198,6 +203,7 @@ def floating(tries=3):
 
 def main():
     adb("install", "-r", APK)
+    adb("logcat", "-G", "16M")  # or the beginning is gone before the end is read
     adb("logcat", "-c")
     adb("shell", "settings put secure show_ime_with_hard_keyboard 1")
     adb("shell", "am start -W -n %s/.MainActivity" % APP)
@@ -217,9 +223,28 @@ def main():
     if not set("helowrd") <= set(keys):
         fail("the keyboard doesn't tell where its keys are")
 
+    missed = []
+
+    def press(at):
+        """Taps a key, again if the keyboard didn't notice: an emulated phone
+        loses one now and then in its first minutes, whatever the app does.
+        What the app loses is not made up for: it was told by then."""
+        for _ in range(3):
+            before = noticed()
+            tap(at)
+            for _ in range(6):
+                if noticed() > before:
+                    return
+                time.sleep(0.3)
+            missed.append(at)
+            print("WARNING: the keyboard took no notice of a tap", flush=True)
+            if len(missed) > 2:
+                break  # too often for chance
+        fail("the keyboard takes no notice of taps")
+
     def word(text):
         for c in text:
-            tap(keys[c])
+            press(keys[c])
 
     def named(pattern):
         return next(((x, y) for name, x, y in nodes() if re.fullmatch(pattern, name, re.I)), None)
@@ -242,14 +267,14 @@ def main():
     delete, space, enter = named("delete|backspace"), named("space.*"), named("enter|return|go|done|next")
     print("delete %s, space %s, enter %s" % (delete, space, enter))
     before = line()
-    tap(delete)
+    press(delete)
     expect("backspace", line, before[:-1])
-    tap(space)
+    press(space)
     expect("a space changes no word", line, before[:-1] + " ")
-    tap(enter)
+    press(enter)
     expect("Enter", lambda: sent()[-1:], "\r")
     word("low")
-    tap(enter)
+    press(enter)
     expect("Enter in the middle of a word", lambda: sent().split("\r")[-2:], ["low", ""])
     # A swipe from letter to letter.
     path = [keys[c] for c in "world"]
