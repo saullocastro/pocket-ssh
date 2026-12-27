@@ -46,7 +46,8 @@ jobs:
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
       - name: Build
         run: |
-          flutter pub get --enforce-lockfile && git diff --exit-code pubspec.lock
+          flutter pub get --enforce-lockfile
+          git diff --exit-code pubspec.lock
           python3 tool/phone_check.py --add-keyboard
           flutter build apk --release --target-platform android-x64 -t tool/phone_check.dart
           python3 -m venv "$RUNNER_TEMP/venv"
