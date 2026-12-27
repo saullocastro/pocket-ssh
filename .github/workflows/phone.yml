@@ -48,7 +48,7 @@ jobs:
         run: |
           flutter pub get
           python3 tool/phone_check.py --add-keyboard
-          flutter build apk --release --target-platform android-x64 -t tool/types_check.dart
+          for wait in 60 180 0; do flutter build apk --release --target-platform android-x64 -t tool/types_check.dart && break; [ $wait != 0 ]; sleep $wait; done
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install --quiet pillow
       - name: Check
