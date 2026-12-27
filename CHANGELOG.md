@@ -4,8 +4,8 @@ Newest first. Each `## X.Y.Z (date)` section becomes the notes of the GitHub Rel
 
 ## 1.7.5 (2026-12-27)
 
-- **Releases are built with the library versions of `pubspec.lock`.** The setup script replaced them with the newest ones allowed, so a build could have others than the source names. Now the script keeps them, and GitHub's builds stop if they changed. The versions named are brought up to those of 1.7.4.
-- What the app writes into the terminal about the connection, such as "Reconnecting in 5 s…", breaks between words on a narrow screen or with large letters.
+- **Releases are built with the library versions of `pubspec.lock`.** The setup script replaced them with the newest ones allowed, so a build could have others than the source names. Now the script keeps them, and GitHub's builds stop if they changed. The versions named are brought up to date.
+- What the app writes into the terminal about the connection, such as "Reconnecting in 5 s…", breaks between words on a narrow screen or with large letters. Only the first "Connecting to…" of a session may still break within one.
 
 ## 1.7.4 (2026-12-27)
 

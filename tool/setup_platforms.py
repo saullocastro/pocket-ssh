@@ -79,13 +79,15 @@ def main() -> None:
     # those in pubspec.lock, which are the ones that were tested.
     lock = ROOT / "pubspec.lock"
     versions = lock.read_bytes()
-    subprocess.run(
-        [flutter, "create", ".", "--project-name", "pocket_ssh", "--org", ORG,
-         "--platforms", "android,ios"],
-        cwd=ROOT,
-        check=True,
-    )
-    lock.write_bytes(versions)
+    try:
+        subprocess.run(
+            [flutter, "create", ".", "--project-name", "pocket_ssh", "--org", ORG,
+             "--platforms", "android,ios"],
+            cwd=ROOT,
+            check=True,
+        )
+    finally:
+        lock.write_bytes(versions)
 
     # Android: release builds need the INTERNET permission (debug builds get it
     # automatically, which hides the problem until you build a release APK).

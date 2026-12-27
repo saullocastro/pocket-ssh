@@ -1,2 +1,2 @@
 • Built with exactly the library versions that the source names.
-• What the app writes into the terminal about the connection breaks between words, also on a narrow screen.
+• Messages about the connection, such as that the app reconnects, break between words, also on a narrow screen.
