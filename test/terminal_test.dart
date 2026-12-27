@@ -936,6 +936,7 @@ void main() {
     await overTime(tester, () => s.status == SessionStatus.connecting, seconds: 10);
     await overTime(tester, () => s.status != SessionStatus.connecting, seconds: 40);
     expect(s.status, SessionStatus.reconnecting, reason: 'given up after the login timeout, and retrying');
+    expect(said(s), contains('said nothing in 30 s. It may be overloaded, or the network was cut off.'));
     await tester.runAsync(() => p.mode('ok'));
     await connected(tester, s);
     expect(s.status, SessionStatus.connected);
@@ -1587,6 +1588,7 @@ void main() {
     await settle(tester);
     expect(s.status, SessionStatus.closed);
     expect(said(s), contains('127.0.0.1 took the connection, but said nothing in 30 s.'));
+    expect(said(s), contains('or port ${p.port} is not for SSH.'));
     expect(said(s), isNot(contains('did not finish the login')));
     await closeHome(tester, sessions);
   }, skip: python == null);
@@ -1595,15 +1597,18 @@ void main() {
     final p = await proxy(tester);
     await tester.runAsync(() => p.mode('down'));
     final sessions = await home(tester);
-    final s = sessions.open(lockedKey(p.port)..label = 'Lab');
-    await until(tester, () => s.status == SessionStatus.closed);
-    final width = terminalOf(s).viewWidth;
-    final text = 'Lab refused the connection. Nothing accepts SSH on port ${p.port} there now: it may be starting up, or a firewall is in between.';
-    final lines = screenText(s).split('\n').map((l) => l.trim()).where((l) => l.isNotEmpty && text.contains(l)).toList();
-    expect(lines.join(' '), text);
-    expect(lines.length, greaterThan(1));
-    for (final l in lines) {
-      expect(l.length, lessThanOrEqualTo(width));
+    const wide = '服务器一二三四五六七'; // two cells each
+    for (final name in ['Lab', wide]) {
+      final s = sessions.open(lockedKey(p.port)..label = name);
+      await until(tester, () => s.status == SessionStatus.closed);
+      final width = terminalOf(s).viewWidth;
+      final text = '$name refused the connection. Nothing accepts SSH on port ${p.port} there now: it may be starting up, or a firewall is in between.';
+      final lines = screenText(s).split('\n').map((l) => l.trim()).where((l) => l.isNotEmpty && text.contains(l)).toList();
+      expect(lines.join(' '), text);
+      expect(lines.length, greaterThan(1));
+      for (final l in lines) {
+        expect(l.length + (l.contains(wide) ? wide.length : 0), lessThanOrEqualTo(width), reason: l);
+      }
     }
     await closeHome(tester, sessions);
   }, skip: python == null);

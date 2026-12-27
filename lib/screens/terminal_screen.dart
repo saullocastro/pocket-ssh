@@ -9,6 +9,8 @@ import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
+// ignore: implementation_imports
+import 'package:xterm/src/utils/unicode_v11.dart';
 import 'package:xterm/xterm.dart';
 
 import '../models/host.dart';
@@ -1307,11 +1309,13 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
 
   /// [text] in lines as wide as the terminal, broken between words.
   String _wrapped(String text) {
+    // Some letters are two cells wide.
+    int cells(String s) => s.runes.fold(0, (n, r) => n + unicodeV11.wcwidth(r));
     final lines = <String>[''];
     for (final word in text.split(' ')) {
       if (lines.last.isEmpty) {
         lines.last = word;
-      } else if (lines.last.length + 1 + word.length <= _terminal.viewWidth) {
+      } else if (cells('${lines.last} $word') <= _terminal.viewWidth) {
         lines.last += ' $word';
       } else {
         lines.add(word);
@@ -1359,7 +1363,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
   String get _server => _attempt.label.trim().isEmpty ? _attempt.hostname : _attempt.label.trim();
 
   String _silent(Duration time) => '$_server took the connection, but said nothing in ${time.inSeconds} s. '
-      'It may be starting up or overloaded, or port ${_attempt.port} is not for SSH.';
+      '${_loggedInOnce ? 'It may be overloaded, or the network was cut off.' : 'It may be starting up or overloaded, or port ${_attempt.port} is not for SSH.'}';
 
   String _describe(Object e) {
     if (e is _Cancelled) return 'Cancelled.';

@@ -20,11 +20,15 @@ void main() {
       expect(text, isNot(contains('host:')));
     }
     expect(said("Failed host lookup: 'lab.example.org'", 'No address associated with hostname', 7),
-        startsWith('The address lab.example.org was not found.'));
+        startsWith('The address lab.example.org was not found. Check its spelling'));
     expect(said('Connection refused', 'Connection refused', 111), allOf(startsWith('Lab refused the connection.'), contains('port 2222')));
-    for (final os in ['Network is unreachable', 'No route to host', 'Host is down']) {
-      expect(said('Connection failed', os, 113), startsWith('There is no way to Lab from this network now.'));
+    for (final os in ['Network is unreachable', 'Network is down']) {
+      expect(said('Connection failed', os, 101), startsWith('There is no way to Lab from this phone now.'));
     }
+    for (final os in ['No route to host', 'Host is down', 'Host is unreachable']) {
+      expect(said('Connection failed', os, 113), startsWith('Lab does not respond. It may be off or asleep'));
+    }
+    expect(said('Connection failed', 'Permission denied', 13), 'Could not reach Lab (Permission denied).');
     expect(said('Something else'), 'Could not reach Lab (Something else).');
   });
 
