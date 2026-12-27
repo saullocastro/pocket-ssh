@@ -764,14 +764,18 @@ void main() {
   /// held), 'downhold' (what the app sends gets through; what the server
   /// sends is held), 'down' (no listener: connection refused). What is
   /// held comes in once the mode is neither 'stall' nor 'downhold'.
-  Future<({int port, void Function() drop, Future<void> Function(String) mode})> proxy(WidgetTester tester) async {
+  /// [count] is how many connections were made, [closed] how many of them the
+  /// app has closed.
+  Future<({int port, void Function() drop, Future<void> Function(String) mode, int Function() count, int Function() closed})> proxy(WidgetTester tester) async {
     final r = (await tester.runAsync(() async {
       ServerSocket? server = await ServerSocket.bind('127.0.0.1', 0);
       final port0 = server.port;
       final open = <Socket>[];
       final held = <(Socket, List<int>)>[]; // 'stall'
       var m = 'ok';
+      var made = 0, ended = 0;
       void serve(ServerSocket srv) => srv.listen((c) async {
+            made++;
             if (m == 'reset') {
               c.destroy();
               return;
@@ -790,7 +794,10 @@ void main() {
               open..add(c)..add(up);
               // 'freeze': nothing gets through any more, and nothing closes.
               c.listen((d) => m == 'freeze' || m == 'upfreeze' || m == 'stall' ? null : up.add(d),
-                  onDone: () => up.destroy(), onError: (_) => up.destroy());
+                  onDone: () {
+                ended++;
+                up.destroy();
+              }, onError: (_) => up.destroy());
               up.listen((d) {
                 if (m == 'freeze') return;
                 if (m == 'stall' || m == 'downhold') {
@@ -806,6 +813,8 @@ void main() {
       serve(server);
       return (
         port: port0,
+        count: () => made,
+        closed: () => ended,
         drop: () {
           for (final s in open) {
             s.destroy();
@@ -1534,6 +1543,82 @@ void main() {
     await closeHome(tester, sessions);
   }, skip: python == null);
 
+  Host lockedKey(int port) => Host(id: 'h-key', hostname: '127.0.0.1', port: port, username: 'shell', password: 'pw',
+      auth: AuthMethod.key, privateKey: encryptedKey);
+
+  testWidgets('no passphrase is asked for a server that cannot be reached', (tester) async {
+    final p = await proxy(tester);
+    final sessions = await home(tester);
+    for (final (mode, says) in [
+      ('down', 'Could not reach 127.0.0.1:${p.port} (Connection refused)'),
+      ('reset', 'Could not reach 127.0.0.1:${p.port} (the server closed the connection)'),
+      ('hole', 'Timed out connecting to 127.0.0.1'),
+    ]) {
+      await tester.runAsync(() => p.mode(mode));
+      final s = sessions.open(lockedKey(p.port));
+      await tester.pump();
+      if (mode == 'hole') {
+        await settle(tester);
+        expect(s.status, SessionStatus.connecting);
+        expect(find.text('Key passphrase'), findsNothing, reason: mode);
+        await tester.pump(const Duration(seconds: 16));
+      }
+      await until(tester, () => s.status == SessionStatus.closed || find.text('Key passphrase').evaluate().isNotEmpty);
+      expect(find.text('Key passphrase'), findsNothing, reason: mode);
+      expect(s.status, SessionStatus.closed, reason: mode);
+      expect(screenText(s).replaceAll(RegExp(r'\s+'), ' '), contains(says));
+      sessions.close(s);
+      await tester.pumpAndSettle();
+    }
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  for (final (name, wait) in [('that has closed', false), ('that may be about to close', true)]) {
+    testWidgets('a passphrase typed slowly goes to a new connection, not the one $name', (tester) async {
+      final p = await proxy(tester);
+      final sessions = await home(tester);
+      final s = sessions.open(lockedKey(p.port));
+      await until(tester, () => find.text('Key passphrase').evaluate().isNotEmpty);
+      if (wait) {
+        await tester.pump(const Duration(seconds: 61));
+        await tester.runAsync(() => p.mode('ok'));
+      } else {
+        p.drop();
+        await settle(tester);
+      }
+      expect(find.text('Key passphrase'), findsOneWidget, reason: 'what was typed so far stays');
+      final before = p.count();
+      await tester.enterText(dialogField(), 'secret');
+      await tester.tap(find.text('OK'));
+      await tester.pump();
+      await until(tester, () => s.status != SessionStatus.connecting);
+      expect(s.status, SessionStatus.connected);
+      expect(p.count() - before, 1);
+      expect(find.text('Key passphrase'), findsNothing);
+      await closeHome(tester, sessions);
+    }, skip: python == null);
+  }
+
+  testWidgets('a passphrase typed in time goes to the connection there is; Cancel ends it', (tester) async {
+    final p = await proxy(tester);
+    final sessions = await home(tester);
+    final s = sessions.open(lockedKey(p.port));
+    await until(tester, () => find.text('Key passphrase').evaluate().isNotEmpty);
+    await tester.tap(find.text('Cancel'));
+    await until(tester, () => s.status == SessionStatus.closed);
+    expect(screenText(s), contains('Cancelled.'));
+    await until(tester, () => p.closed() == 1);
+    expect((p.count(), p.closed()), (1, 1), reason: 'nothing stays open on the server');
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await until(tester, () => find.text('Key passphrase').evaluate().isNotEmpty);
+    await tester.enterText(dialogField(), 'secret');
+    await tester.tap(find.text('OK'));
+    await tester.pump();
+    await until(tester, () => s.status != SessionStatus.connecting);
+    expect((s.status, p.count()), (SessionStatus.connected, 2));
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
   testWidgets('a password dialog goes away with its connection', (tester) async {
     final slow = await extraServer(tester, ['--login-timeout', '2'], trust: true);
     final sessions = await home(tester);
@@ -1655,10 +1740,12 @@ void main() {
     s.updateHost(Host(id: 'h-px', hostname: '127.0.0.1', port: p.port, username: 'shell', password: 'pw',
         auth: AuthMethod.key, privateKey: encryptedKey));
     await tester.pump();
-    await tester.runAsync(() => p.mode('reset'));
+    await tester.runAsync(() => p.mode('ok'));
     await tester.sendKeyEvent(LogicalKeyboardKey.enter); // gives up the stuck attempt
     await until(tester, () => find.text('Key passphrase').evaluate().isNotEmpty);
     expect(find.text('Key passphrase'), findsOneWidget);
+    await tester.runAsync(() => p.mode('reset'));
+    p.drop();
     await settle(tester, rounds: 5);
     await tester.enterText(dialogField(), 'secret');
     await tester.tap(find.text('OK'));

@@ -49,10 +49,46 @@ class _WatchedSocket implements SSHSocket {
   final void Function() onData;
 
   @override
-  late final Stream<Uint8List> stream = _inner.stream.map((data) {
+  late final Stream<Uint8List> stream = _held?.stream ?? _data;
+
+  late final Stream<Uint8List> _data = _inner.stream.map((data) {
     onData();
     return data;
   });
+
+  /// What came in while nothing listens to [stream] yet.
+  StreamController<Uint8List>? _held;
+
+  /// The other side closed the connection, or it broke, after [answer].
+  bool ended = false;
+
+  /// Waits until the server says something, as an SSH server does by itself.
+  /// What it says is kept for [stream], which nothing may listen to before.
+  Future<void> answer(Duration timeout) {
+    final heard = Completer<void>();
+    final held = _held = StreamController<Uint8List>();
+    final from = _data.listen(
+      (data) {
+        held.add(data);
+        if (!heard.isCompleted) heard.complete();
+      },
+      onError: (Object e, StackTrace s) {
+        ended = true;
+        held.addError(e, s);
+        if (!heard.isCompleted) heard.completeError(e, s);
+      },
+      onDone: () {
+        ended = true;
+        held.close();
+        if (!heard.isCompleted) heard.completeError(const SocketException('the server closed the connection'));
+      },
+    );
+    held
+      ..onPause = from.pause
+      ..onResume = from.resume
+      ..onCancel = from.cancel;
+    return heard.future.timeout(timeout);
+  }
 
   @override
   StreamSink<List<int>> get sink => _inner.sink;
@@ -1052,6 +1088,19 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
   @visibleForTesting
   static Future<void> Function()? debugBeforeShell;
 
+  static const _connectTimeout = Duration(seconds: 15);
+
+  /// How long a server is trusted to keep a connection on which nothing was
+  /// said yet: OpenSSH ends it after two minutes, and the login has to fit.
+  static const _serverPatience = Duration(seconds: 60);
+
+  Future<_WatchedSocket> _open(int gen) async => _WatchedSocket(
+        await SSHSocket.connect(_attempt.hostname, _attempt.port, timeout: _connectTimeout),
+        () {
+          if (gen == _generation) _heard++;
+        },
+      );
+
   Future<void> _connect() async {
     final gen = ++_generation;
     _attemptLoggedIn = false;
@@ -1075,19 +1124,30 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     _write('\x1b[90mConnecting to ${_attempt.hostname}:${_attempt.port}…\x1b[0m\r\n');
 
     SSHClient? client;
+    _WatchedSocket? socket;
     try {
-      final identities = await _loadIdentities();
-      final socket = _WatchedSocket(
-        await SSHSocket.connect(
-          _attempt.hostname,
-          _attempt.port,
-          timeout: const Duration(seconds: 15),
-        ),
-        () {
-          if (gen != _generation) return;
-          _heard++;
-        },
-      );
+      // A passphrase is only asked for once the server answers: there is no
+      // use in typing it for one that can't be reached.
+      final ask = _asksPassphrase;
+      var identities = ask ? null : await _loadIdentities();
+      socket = await _open(gen);
+      if (ask && gen == _generation) {
+        await socket.answer(_connectTimeout);
+        if (gen == _generation) {
+          var late = false;
+          final patience = Timer(_serverPatience, () => late = true);
+          try {
+            identities = await _loadIdentities();
+          } finally {
+            patience.cancel();
+          }
+          // The server doesn't wait for ever: a new connection, then.
+          if (gen == _generation && (late || socket.ended)) {
+            socket.destroy();
+            socket = await _open(gen);
+          }
+        }
+      }
       if (gen != _generation) {
         socket.destroy();
         return;
@@ -1208,7 +1268,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
         session.write(Uint8List.fromList(utf8.encode('$startup\r')));
       }
     } catch (e) {
-      client?.close();
+      client == null ? socket?.destroy() : client.close();
       // An attempt given up for a newer one: what it ran into says nothing
       // about that one.
       if (gen != _generation) return;
@@ -1363,6 +1423,16 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
   }
 
   // ---------------------------------------------------------- authentication
+
+  /// Whether [_loadIdentities] has to ask for the key's passphrase.
+  bool get _asksPassphrase {
+    final pem = _attempt.privateKey?.trim() ?? '';
+    return _attempt.auth == AuthMethod.key &&
+        pem.isNotEmpty &&
+        (_attempt.passphrase ?? '').isEmpty &&
+        _typedPassphrase == null &&
+        SSHKeyPair.isEncryptedPem(pem);
+  }
 
   Future<List<SSHKeyPair>?> _loadIdentities() async {
     final pem = _attempt.privateKey?.trim() ?? '';

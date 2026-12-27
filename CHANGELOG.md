@@ -2,6 +2,11 @@
 
 Newest first. Each `## X.Y.Z (date)` section becomes the notes of the GitHub Release for `vX.Y.Z`.
 
+## 1.7.4 (2026-12-27)
+
+- **The passphrase of a key is asked for only once the server answers.** Before, the app asked first and connected afterwards, so you typed it even for a server that was off, or that needs a VPN you had not turned on. If typing it takes so long that the server closes the connection, the app makes a new one, and doesn't ask again.
+- About names the authors with what each of them did.
+
 ## 1.7.3 (2026-12-24)
 
 - **One way of copying.** *Copy* in the ⋮ menu (it was called *Copy selection*) does the same as *Copy* beside the selected text. *Copy with line breaks as shown* is gone.

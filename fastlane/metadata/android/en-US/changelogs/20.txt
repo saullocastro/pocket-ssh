@@ -1,0 +1,2 @@
+• The passphrase of a key is asked for only once the server answers, so you no longer type it for a server that is off or needs a VPN.
+• If typing it takes so long that the server closes the connection, the app connects again and doesn't ask twice.
