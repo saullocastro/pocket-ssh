@@ -209,11 +209,10 @@ class CustomTextEditState extends State<CustomTextEdit> with TextInputClient {
     }
   }
 
+  static String debugInit = '  ';
+
   TextEditingValue get _initEditingState => widget.deleteDetection
-      ? const TextEditingValue(
-          text: '  ',
-          selection: TextSelection.collapsed(offset: 2),
-        )
+      ? TextEditingValue(text: debugInit, selection: TextSelection.collapsed(offset: debugInit.length))
       : const TextEditingValue(
           text: '',
           selection: TextSelection.collapsed(offset: 0),

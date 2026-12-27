@@ -1,17 +1,19 @@
 import 'dart:convert';
 
 import 'package:material_ui/material_ui.dart';
-import 'package:flutter/services.dart';
+// ignore: implementation_imports
+import 'package:xterm/src/ui/custom_text_edit.dart';
 import 'package:xterm/xterm.dart';
 
-const types = {
-  'text': TextInputType.text,
-  'url': TextInputType.url,
-  'email': TextInputType.emailAddress,
-  'name': TextInputType.name,
-  'address': TextInputType.streetAddress,
-  'multiline': TextInputType.multiline,
-};
+const types = [
+  (TextInputType.text, '  '),
+  (TextInputType.url, '  '),
+  (TextInputType.url, '. '),
+  (TextInputType.url, '\n\n'),
+  (TextInputType.url, '> '),
+  (TextInputType.url, '\u200b\u200b'),
+  (TextInputType.url, '//'),
+];
 
 void main() => runApp(const MaterialApp(home: _Types()));
 
@@ -35,7 +37,8 @@ class _TypesState extends State<_Types> {
       debugPrint('PHONE SENT ${jsonEncode(data)}');
       t.write(data.replaceAll('\x7f', '\b \b').replaceAll('\r', '\r\n> '));
     };
-    debugPrint('PHONE TYPE ${types.keys.elementAt(n % types.length)}');
+    CustomTextEditState.debugInit = types[n % types.length].$2;
+    debugPrint('PHONE TYPE ${types[n % types.length].$1.toJson()['name']} ${jsonEncode(types[n % types.length].$2)}');
     setState(() {});
     Future<void>.delayed(const Duration(seconds: 1), () => v.currentState?.requestKeyboard());
   }
@@ -50,7 +53,7 @@ class _TypesState extends State<_Types> {
                 child: TerminalView(
                   terminal,
                   key: view,
-                  keyboardType: types.values.elementAt(n % types.length),
+                  keyboardType: types[n % types.length].$1,
                   suggestions: true,
                   deleteDetection: true,
                 ),
