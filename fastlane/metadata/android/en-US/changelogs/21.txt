@@ -1,3 +1,4 @@
 • Built with exactly the library versions that the source names.
 • A refused login says what the server refused, and no password is asked for if the server takes none.
+• A mistyped password is no longer sent twice.
 • Messages about the connection, such as that the app reconnects, break between words, also on a narrow screen.

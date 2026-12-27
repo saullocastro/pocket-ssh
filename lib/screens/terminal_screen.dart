@@ -31,6 +31,15 @@ enum _Status { connecting, connected, closed }
 
 enum _KeyChoice { cancel, once, save }
 
+/// What the server was given, or asked for, last during a login.
+enum _Given { nothing, key, password, answer }
+
+final _notThePassword = RegExp(r'one[- ]?time|\b(otp|oath|code|token|verification|new|retype|repeat)\b', caseSensitive: false);
+
+/// Whether a server's own question asks for the account's password, which
+/// may be sent if it is known: not for a one-time or a new one.
+bool asksPassword(String prompt) => prompt.toLowerCase().contains('password') && !_notThePassword.hasMatch(prompt);
+
 /// Whether the screen should be kept on: the option is on, the app is
 /// visible (in front, or beside another app in split screen), and the
 /// session is open or about to reconnect by itself. Once the session has
@@ -151,16 +160,19 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
   /// Each connection attempt gets a number, so callbacks from an older
   /// connection are ignored after a reconnect or disconnect.
   int _generation = 0;
-  bool _savedPasswordTried = false;
+
+  /// Whether the password known at the start of this login (saved, or typed
+  /// earlier) was sent: after that, one is always asked for.
+  bool _knownPasswordTried = false;
 
   // What the server was given at this login, to say what it refused.
-  bool _keyTried = false;
-  bool _passwordTried = false;
-  bool _codeTried = false; // or another answer to a question of the server's
-  final _answered = <String>{}; // its questions so far
+  int _passwordsSent = 0;
+  final _answered = <String>{}; // its own questions
+  _Given _lastGiven = _Given.nothing;
   bool _questionCancelled = false;
 
-  /// Password typed in this session, reused when reconnecting.
+  /// Password typed in this session, reused when reconnecting, unless the
+  /// server refused it.
   String? _typedPassword;
   String? _typedPassphrase;
 
@@ -463,7 +475,8 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
       if (_title == old.host.title) _title = widget.host.title;
       _keepScreenOn = widget.host.keepScreenOn;
       // A password typed for the old server or user is not for the new.
-      if (!_sameLogin(old.host, widget.host)) _typedPassword = null;
+      // And a new saved one comes before one typed.
+      if (!_sameLogin(old.host, widget.host) || old.host.password != widget.host.password) _typedPassword = null;
       if (old.host.privateKey != widget.host.privateKey) _typedPassphrase = null;
       _syncWakelock();
       _report();
@@ -1088,8 +1101,10 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     _retryTimer?.cancel();
     _stopCountdown();
     _userClosed = false;
-    _savedPasswordTried = _keyTried = _passwordTried = _codeTried = _questionCancelled = false;
+    _knownPasswordTried = _questionCancelled = false;
+    _passwordsSent = 0;
     _answered.clear();
+    _lastGiven = _Given.nothing;
     setState(() => _status = _Status.connecting);
     _report();
     _syncWakelock();
@@ -1120,7 +1135,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
         return;
       }
 
-      _keyTried = identities?.isNotEmpty ?? false;
+      if (identities != null && identities.isNotEmpty) _lastGiven = _Given.key;
       client = SSHClient(
         socket,
         username: _attempt.username,
@@ -1260,8 +1275,11 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
           e is SSHKeyDecodeError) {
         _loggedInOnce = false;
       }
-      // Refused: not to be tried again unasked.
-      if (e is SSHAuthFailError || (e is SSHAuthAbortError && e.reason is SSHDisconnectError)) _typedPassword = null;
+      // Refused: not to be sent again unasked. (Not when it was accepted, and
+      // the server then asked for more.)
+      if (_lastGiven == _Given.password && (e is SSHAuthFailError || (e is SSHAuthAbortError && e.reason is SSHDisconnectError))) {
+        _typedPassword = null;
+      }
       _onClosed(gen, _describe(e), error: true);
     }
   }
@@ -1384,17 +1402,30 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
   String _silent(Duration time) => '$_server took the connection, but said nothing in ${time.inSeconds} s. '
       '${_loggedInOnce ? 'It may be overloaded, or the network was cut off.' : 'It may be starting up or overloaded, or port ${_attempt.port} is not for SSH.'}';
 
-  /// What to say of a login that the server refused, in none of the ways
-  /// that it would go on with.
+  /// What to say of a login that the server refused. Only what it was given
+  /// last is sure to be refused: what came before may have been one of
+  /// several steps that it asks for.
   String get _refused {
-    final tried = [if (_keyTried) 'the key', if (_passwordTried) 'the password', if (_codeTried) 'your answers'];
-    if (tried.isEmpty) {
+    final what = switch (_lastGiven) {
+      _Given.nothing => null,
+      _Given.key => 'the key',
+      _Given.password => 'the password',
+      _Given.answer => 'the answer',
+    };
+    if (what == null) {
       return '$_server does not take a password, and this host has no key. Edit the host to add the key that the server knows.';
     }
-    final only = _keyTried && tried.length == 1;
-    final check = ['the user name', if (_keyTried) 'the key', if (_passwordTried) 'the password'];
-    return '$_server answered, but did not accept the login with ${_list(tried)}.${only ? ' It takes no password.' : ''} '
-        'If this worked before, the server itself may have a problem, such as accounts or home folders that it can\'t get to. '
+    return '$_server answered, but did not accept $what.${_lastGiven == _Given.key ? ' It takes no password.' : ''} $_refusedHint';
+  }
+
+  /// What may be behind it.
+  String get _refusedHint {
+    final check = [
+      'the user name',
+      if (_attempt.auth == AuthMethod.key && (_attempt.privateKey ?? '').trim().isNotEmpty) 'the key',
+      if (_lastGiven == _Given.password) 'the password',
+    ];
+    return 'If this worked before, the server itself may have a problem, such as accounts or home folders that it can\'t get to. '
         'Otherwise check ${_list(check)}.';
   }
 
@@ -1411,7 +1442,9 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
       final reason = e.reason;
       // The server's own words, when it said why.
       if (reason is SSHDisconnectError && reason.message.trim().isNotEmpty) {
-        return 'Login did not complete: the server closed the connection (${reason.message.trim()}).';
+        final message = reason.message.trim();
+        return 'Login did not complete: the server closed the connection ($message).'
+            '${message.toLowerCase().contains('too many') && _lastGiven != _Given.nothing ? ' $_refusedHint' : ''}';
       }
       // The secure connection could not be set up (no key exchange or
       // cipher in common, say): what went wrong.
@@ -1474,24 +1507,39 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     return SSHKeyPair.fromPem(pem, passphrase);
   }
 
-  String? get _knownPassword => _attempt.password ?? _typedPassword;
+  /// The one typed is the newer one: the saved one was refused, or there is
+  /// none.
+  String? get _knownPassword => _typedPassword ?? _attempt.password;
+
+  /// The password known at the start, the first time it is asked for.
+  String? _takeKnownPassword() {
+    if (_knownPasswordTried) return null;
+    _knownPasswordTried = true;
+    return _knownPassword;
+  }
 
   Future<String?> _passwordRequest() async {
     if (_questionCancelled) return null;
-    final gen = _generation;
-    if (!_savedPasswordTried && _knownPassword != null) {
-      _savedPasswordTried = _passwordTried = true;
-      return _knownPassword;
+    _lastGiven = _Given.password;
+    // Asked again: the server refused the one before.
+    final again = _passwordsSent > 0;
+    if (again) _typedPassword = null;
+    final known = _takeKnownPassword();
+    if (known != null) {
+      _passwordsSent++;
+      return known;
     }
+    final gen = _generation;
     final p = await _askText(
       title: 'Password',
-      message: '${_attempt.address}${_passwordTried ? '\nThe server did not accept the password. Try again.' : ''}',
+      message: '${_attempt.address}${again ? '\nThe server did not accept the password. Try again.' : ''}',
     );
     // Of an attempt given up meanwhile: no matter for the one after it.
     if (gen != _generation) return null;
     _questionCancelled = p == null;
-    if (p != null) _passwordTried = true;
-    if (p != null && _sameLogin(_attempt, h)) _typedPassword = p;
+    if (p == null) return null;
+    _passwordsSent++;
+    if (_sameLogin(_attempt, h)) _typedPassword = p;
     return p;
   }
 
@@ -1507,18 +1555,21 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     final gen = _generation;
     final answers = <String>[];
     for (final prompt in request.prompts) {
-      final isPassword = !prompt.echo &&
-          prompt.promptText.toLowerCase().contains('password');
-      if (isPassword && !_savedPasswordTried && _knownPassword != null) {
-        _savedPasswordTried = _passwordTried = true;
-        _answered.add(prompt.promptText);
-        answers.add(_knownPassword!);
+      final isPassword = !prompt.echo && asksPassword(prompt.promptText);
+      _lastGiven = isPassword ? _Given.password : _Given.answer;
+      // The same question again: the server refused the answer before.
+      final again = !_answered.add(prompt.promptText);
+      if (again && isPassword) _typedPassword = null;
+      final known = isPassword ? _takeKnownPassword() : null;
+      if (known != null) {
+        answers.add(known);
         continue;
       }
-      final again = _answered.contains(prompt.promptText);
-      final message = [request.instruction.trim(), if (again) 'The server did not accept the answer. Try again.', prompt.promptText.trim()]
-          .where((s) => s.isNotEmpty)
-          .join('\n');
+      final message = [
+        request.instruction.trim(),
+        if (again) 'The server did not accept the ${isPassword ? 'password' : 'answer'}. Try again.',
+        prompt.promptText.trim(),
+      ].where((s) => s.isNotEmpty).join('\n');
       final answer = await _askText(
         title: request.name.trim().isEmpty ? _attempt.address : request.name.trim(),
         message: message,
@@ -1528,8 +1579,6 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
       _questionCancelled = answer == null;
       if (answer == null) return null;
       if (isPassword && _sameLogin(_attempt, h)) _typedPassword = answer;
-      isPassword ? _passwordTried = true : _codeTried = true;
-      _answered.add(prompt.promptText);
       answers.add(answer);
     }
     return answers;

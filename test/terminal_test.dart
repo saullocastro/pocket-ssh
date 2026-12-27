@@ -500,14 +500,15 @@ void main() {
   }, skip: python == null);
 
   /// Another test server, started with [args]; its host key is trusted if
-  /// [trust]. Its port.
-  Future<int> extraServer(WidgetTester tester, List<String> args, {bool trust = false}) async {
+  /// [trust]. The passwords and codes it gets go to [given]. Its port.
+  Future<int> extraServer(WidgetTester tester, List<String> args, {bool trust = false, List<String>? given}) async {
     final r = (await tester.runAsync(() async {
       final p = await Process.start(python!, ['test/fixtures/sftp_server.py', dir.path, '--screens', dir.path, ...args]);
       final port = Completer<int>();
       var key = '';
       p.stdout.transform(utf8.decoder).transform(const LineSplitter()).listen((l) {
         if (l.startsWith('HOSTKEY ')) key = l.substring(8);
+        if (l.startsWith('GIVEN ')) given?.add(l.substring(6));
         if (l.startsWith('PORT ') && !port.isCompleted) port.complete(int.parse(l.split(' ')[1]));
       });
       return (p, await port.future.timeout(const Duration(seconds: 20)), () => key);
@@ -1739,30 +1740,78 @@ void main() {
     return asked;
   }
 
-  testWidgets('a refused password is said to be refused by the server, and not tried again unasked', (tester) async {
-    final port = await extraServer(tester, ['--max-auth-tries', '20'], trust: true);
+  testWidgets('a refused password is sent once, and said to be refused by the server', (tester) async {
+    final given = <String>[];
+    final port = await extraServer(tester, ['--max-auth-tries', '20'], trust: true, given: given);
     final sessions = await home(tester);
     final s = sessions.open(Host(id: 'h-pw', label: 'box', hostname: '127.0.0.1', port: port, username: 'shell'));
-    expect(await answer(tester, 'Password', 'one'), isNot(contains('did not accept')));
-    expect(await answer(tester, 'Password', 'two'), contains('The server did not accept the password. Try again.'));
-    // Three times as a password; then the server asks in its own way.
-    for (var i = 0; i < 6 && s.status == SessionStatus.connecting; i++) {
-      await until(tester, () => find.byType(AlertDialog).evaluate().isNotEmpty || s.status != SessionStatus.connecting);
-      if (find.byType(AlertDialog).evaluate().isEmpty) break;
-      await tester.enterText(dialogField(), 'more');
-      await tester.tap(find.text('OK'));
-      await tester.pumpAndSettle();
-    }
+    expect(await answer(tester, 'Password', '1'), isNot(contains('did not accept')));
+    expect(await answer(tester, 'Password', '2'), contains('The server did not accept the password. Try again.'));
+    expect(await answer(tester, 'Password', '3'), contains('The server did not accept the password. Try again.'));
+    // Then the server asks in its own way.
+    expect(await answer(tester, 'shell@127.0.0.1:$port', '4'), isNot(contains('did not accept')));
+    expect(await answer(tester, 'shell@127.0.0.1:$port', '5'), contains('The server did not accept the password. Try again.'));
+    await answer(tester, 'shell@127.0.0.1:$port', '6');
     await until(tester, () => s.status == SessionStatus.closed);
-    expect(said(s), contains('box answered, but did not accept the login with the password. If this worked before'));
+    expect(said(s), contains('box answered, but did not accept the password. If this worked before'));
     expect(said(s), contains('Otherwise check the user name and the password.'));
-    expect(said(s), isNot(contains('key.')), reason: 'no key was used');
     // Reconnecting asks at once, without the refused one going first.
     await tester.tap(find.byTooltip('Reconnect').hitTestable());
     await tester.pump();
     expect(await answer(tester, 'Password', 'pw'), isNot(contains('did not accept')));
     await until(tester, () => s.status == SessionStatus.connected);
     expect(s.status, SessionStatus.connected);
+    expect(given, ['1', '2', '3', '4', '5', '6', 'pw'], reason: 'each once');
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('a password refused before the connection broke is not sent again', (tester) async {
+    final given = <String>[];
+    final port = await extraServer(tester, ['--login-timeout', '3'], trust: true, given: given);
+    final sessions = await home(tester);
+    final s = sessions.open(Host(id: 'h-pw', hostname: '127.0.0.1', port: port, username: 'shell'));
+    await answer(tester, 'Password', 'bad');
+    await until(tester, () => find.text('Password').evaluate().isNotEmpty);
+    for (var i = 0; i < 4; i++) {
+      await until(tester, () => s.status == SessionStatus.closed); // the server gives up waiting
+    }
+    expect(s.status, SessionStatus.closed);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Reconnect').hitTestable());
+    await tester.pump();
+    expect(await answer(tester, 'Password', 'pw'), isNot(contains('did not accept')));
+    await until(tester, () => s.status == SessionStatus.connected);
+    expect(given, ['bad', 'pw']);
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('reconnecting sends the password typed, not the saved one that was refused', (tester) async {
+    final given = <String>[];
+    final port = await extraServer(tester, [], trust: true, given: given);
+    final sessions = await home(tester);
+    final s = sessions.open(Host(id: 'h-pw', hostname: '127.0.0.1', port: port, username: 'shell', password: 'old'));
+    expect(await answer(tester, 'Password', 'pw'), contains('did not accept the password'));
+    await until(tester, () => s.status == SessionStatus.connected);
+    expect(given, ['old', 'pw']);
+    Future<void> again() async {
+      await tester.tap(find.byType(PopupMenuButton<String>).hitTestable());
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Disconnect'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Reconnect').hitTestable());
+      await tester.pump();
+    }
+
+    await again();
+    await until(tester, () => s.status == SessionStatus.connected || find.byType(AlertDialog).evaluate().isNotEmpty);
+    expect(s.status, SessionStatus.connected);
+    expect(given, ['old', 'pw', 'pw']);
+    // A password saved since then is newer still.
+    s.updateHost(Host(id: 'h-pw', hostname: '127.0.0.1', port: port, username: 'shell', password: 'new'));
+    await tester.pump();
+    await again();
+    await answer(tester, 'Password', null);
+    expect(given, ['old', 'pw', 'pw', 'new']);
     await closeHome(tester, sessions);
   }, skip: python == null);
 
@@ -1778,15 +1827,59 @@ void main() {
     await closeHome(tester, sessions);
   }, skip: python == null);
 
-  testWidgets('a refused key, no key at all and a refused code are told apart', (tester) async {
+  for (final way in ['both', 'asks']) {
+    testWidgets('a password and then a one-time password: each its own ($way)', (tester) async {
+      final given = <String>[];
+      final port = await extraServer(tester, ['--auth', way], trust: true, given: given);
+      final sessions = await home(tester);
+      final s = sessions.open(Host(id: 'h-2f', label: 'box', hostname: '127.0.0.1', port: port, username: 'shell'));
+      final own = 'shell@127.0.0.1:$port'; // the title of the server's own questions
+      await answer(tester, way == 'both' ? 'Password' : own, 'pw');
+      expect(await answer(tester, own, null), allOf(contains('One-time password'), isNot(contains('did not accept'))));
+      await until(tester, () => s.status == SessionStatus.closed);
+      expect(said(s), contains('Cancelled.'));
+      expect(given, ['pw'], reason: 'the password is not tried as the code');
+      // The password was right, and is still known; the code never is.
+      await tester.tap(find.byTooltip('Reconnect').hitTestable());
+      await tester.pump();
+      expect(await answer(tester, own, '1'), allOf(contains('One-time password'), isNot(contains('did not accept'))));
+      if (way == 'both') {
+        expect(await answer(tester, own, '2'), contains('The server did not accept the answer. Try again.'));
+        await answer(tester, own, '3');
+        await until(tester, () => s.status == SessionStatus.closed);
+        expect(said(s), contains('box answered, but did not accept the answer. If this worked before'));
+        expect(said(s), contains('Otherwise check the user name.'));
+        await tester.tap(find.byTooltip('Reconnect').hitTestable());
+        await tester.pump();
+        await answer(tester, own, '123456');
+        await until(tester, () => s.status == SessionStatus.connected);
+        expect(s.status, SessionStatus.connected);
+        expect(given, ['pw', 'pw', '1', '2', '3', 'pw', '123456']);
+      } else {
+        expect(await answer(tester, own, null), contains('Password:'), reason: 'from the start');
+        expect(given, ['pw', 'pw', '1']);
+      }
+      await closeHome(tester, sessions);
+    }, skip: python == null);
+  }
+
+  test('only the account\'s own password is sent when a server asks', () {
+    for (final p in ['Password: ', '(current) UNIX password: ', "x@vscode's password: ", 'Password for newton@box:']) {
+      expect(asksPassword(p), isTrue, reason: p);
+    }
+    for (final p in ["One-time password (OATH) for `x': ", 'OTP password:', 'New password: ', 'Retype new password: ', 'Verification code: ', 'Password token:']) {
+      expect(asksPassword(p), isFalse, reason: p);
+    }
+  });
+
+  testWidgets('a refused key, no key at all and a lockout are told apart', (tester) async {
     final keys = await extraServer(tester, ['--auth', 'key'], trust: true);
-    final code = await extraServer(tester, ['--auth', 'code'], trust: true);
     final sessions = await home(tester);
     var s = sessions.open(Host(id: 'h-1', label: 'box', hostname: '127.0.0.1', port: keys, username: 'shell',
         auth: AuthMethod.key, privateKey: encryptedKey));
     await answer(tester, 'Key passphrase', 'secret');
     await until(tester, () => s.status == SessionStatus.closed);
-    expect(said(s), contains('box answered, but did not accept the login with the key. It takes no password.'));
+    expect(said(s), contains('box answered, but did not accept the key. It takes no password.'));
     expect(said(s), contains('accounts or home folders'));
     expect(said(s), contains('Otherwise check the user name and the key.'));
 
@@ -1796,14 +1889,11 @@ void main() {
     expect(find.byType(AlertDialog), findsNothing, reason: 'no password is asked for in vain');
     expect(said(s), contains('box does not take a password, and this host has no key.'));
 
-    s = sessions.open(Host(id: 'h-3', label: 'box', hostname: '127.0.0.1', port: code, username: 'shell'));
+    final strict = await extraServer(tester, ['--max-auth-tries', '1'], trust: true);
+    s = sessions.open(Host(id: 'h-3', hostname: '127.0.0.1', port: strict, username: 'shell', password: 'bad'));
     await tester.pump();
-    expect(await answer(tester, 'shell@127.0.0.1:$code', '1'), isNot(contains('did not accept')));
-    expect(await answer(tester, 'shell@127.0.0.1:$code', '2'), contains('did not accept the answer'));
-    await answer(tester, 'shell@127.0.0.1:$code', '3');
     await until(tester, () => s.status == SessionStatus.closed);
-    expect(said(s), contains('did not accept the login with your answers.'));
-    expect(said(s), contains('Otherwise check the user name.'));
+    expect(said(s), contains('(Too many authentication failures). If this worked before'));
     await closeHome(tester, sessions);
   }, skip: python == null);
 

@@ -5,7 +5,9 @@ Newest first. Each `## X.Y.Z (date)` section becomes the notes of the GitHub Rel
 ## 1.7.5 (2026-12-27)
 
 - **Releases are built with the library versions of `pubspec.lock`.** The setup script replaced them with the newest ones allowed, so a build could have others than the source names. Now the script keeps them, and GitHub's builds stop if they changed. The versions named are brought up to date.
-- **A login that the server refuses says what was refused**, instead of "Authentication failed. Check the username, password or key.": the key or the password, that the server did answer, and that the server itself may have the problem if the login worked before. A password that was not accepted is asked for again with a word on why, and isn't sent again by itself on reconnecting. Cancelling the password is no longer called a failed login.
+- **A login that the server refuses says what was refused**, instead of "Authentication failed. Check the username, password or key.": whether it was the key, the password or a code, that the server did answer, and that the server itself may have the problem if the login worked before. Cancelling the password is no longer called a failed login.
+- **A password you typed is sent once.** When the server refused it, the app sent it a second time by itself before asking again, so one typing error counted as two failed logins; and on a server that asks for a one-time password next, the password was tried as that. Now you are asked again at once, with a word on why.
+- **Reconnecting uses the password you typed last**, no longer an old saved one that the server had refused.
 - **No password is asked for in vain:** the app first asks the server which ways of logging in it takes, as `ssh` does.
 - What the app writes into the terminal about the connection, such as "Reconnecting in 5 s…", breaks between words on a narrow screen or with large letters. Only the first "Connecting to…" of a session may still break within one.
 
