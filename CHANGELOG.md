@@ -2,6 +2,11 @@
 
 Newest first. Each `## X.Y.Z (date)` section becomes the notes of the GitHub Release for `vX.Y.Z`.
 
+## 1.7.5 (2026-12-27)
+
+- **Releases are built with the library versions of `pubspec.lock`.** The setup script replaced them with the newest ones allowed, so a build could have others than the source names. Now the script keeps them, and GitHub's builds stop if they changed. The versions named are brought up to those of 1.7.4.
+- What the app writes into the terminal about the connection, such as "Reconnecting in 5 s…", breaks between words on a narrow screen or with large letters.
+
 ## 1.7.4 (2026-12-27)
 
 - **Google's keyboard no longer corrects words in the terminal by itself** (Android). With *Word suggestions* on, it could correct a word when you pressed space, such as `pyton` to `python`, although the app asked it not to. It still suggests words and takes swipes, also right after it opens. It now has a `/` where the comma was; the comma is under `?123`. Pressing space twice after a word still makes a full stop, unless you turn that off in the keyboard's settings. Other keyboards work as before.

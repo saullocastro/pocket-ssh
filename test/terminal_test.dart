@@ -1250,7 +1250,7 @@ void main() {
     // A long outage while the other app has the focus.
     await tester.runAsync(() => p.mode('down'));
     p.drop();
-    await overTime(tester, () => screenText(s).contains('Press Enter or tap ⟳ to reconnect.'), seconds: 200);
+    await overTime(tester, () => said(s).contains('Press Enter or tap ⟳ to reconnect.'), seconds: 200);
     expect(s.status, SessionStatus.closed, reason: 'the retries ran out');
     expect(screenText(s), contains('Reconnecting in 30 s'), reason: 'they ran while another app had the focus');
     await tester.runAsync(() => p.mode('ok'));
@@ -1521,7 +1521,7 @@ void main() {
     // out, rather than going on for as long as the phone is on.
     await overTime(tester, () => s.status == SessionStatus.closed, seconds: 200);
     expect(s.status, SessionStatus.closed, reason: 'gave up reconnecting');
-    expect(screenText(s), contains('Press Enter or tap ⟳ to reconnect.'));
+    expect(said(s), contains('Press Enter or tap ⟳ to reconnect.'));
     await closeHome(tester, sessions);
   }, skip: python == null);
 
@@ -1610,6 +1610,41 @@ void main() {
         expect(l.length + (l.contains(wide) ? wide.length : 0), lessThanOrEqualTo(width), reason: l);
       }
     }
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('what the app says of reconnecting breaks between words too', (tester) async {
+    storage['pref_font_h-px'] = '28';
+    final p = await proxy(tester);
+    await tester.runAsync(() => p.mode('down'));
+    final sessions = await home(tester);
+    final s = sessions.open(Host(id: 'h-px', hostname: '127.0.0.1', port: p.port, username: 'shell', password: 'pw'));
+    // No line that the terminal had to break, which would be in a word.
+    void broken(String text) {
+      final width = terminalOf(s).viewWidth;
+      expect(width, lessThan(text.length));
+      expect(said(s), contains(text));
+      // But an address is a word that may be longer.
+      for (final l in screenText(s).split('\n').where((l) => l.contains(' '))) {
+        expect(l.length, lessThanOrEqualTo(width), reason: l);
+      }
+    }
+
+    await until(tester, () => s.status == SessionStatus.closed);
+    // The first attempt begins before the terminal knows its width.
+    terminalOf(s).write('\x1b[2J\x1b[3J\x1b[H');
+    await tester.tap(find.byTooltip('Reconnect').hitTestable());
+    await until(tester, () => said(s).contains('to reconnect.'));
+    broken('Connecting to 127.0.0.1:${p.port}…');
+    broken('Press Enter or tap ⟳ to reconnect.');
+    await tester.runAsync(() => p.mode('ok'));
+    await tester.tap(find.byTooltip('Reconnect').hitTestable());
+    await until(tester, () => s.status == SessionStatus.connected);
+    await settle(tester);
+    terminalOf(s).write('\x1b[2J\x1b[3J\x1b[H'); // without what the shell wrote
+    p.drop();
+    await overTime(tester, () => s.status == SessionStatus.reconnecting);
+    broken('s… (press Enter or tap ⟳ to retry now)');
     await closeHome(tester, sessions);
   }, skip: python == null);
 

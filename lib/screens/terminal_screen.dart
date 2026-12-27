@@ -1086,7 +1086,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     _report();
     _syncWakelock();
     _terminal.cancelSequence(); // of the connection before
-    _write('\x1b[90mConnecting to ${_attempt.hostname}:${_attempt.port}…\x1b[0m\r\n');
+    _say('Connecting to ${_attempt.hostname}:${_attempt.port}…');
 
     SSHClient? client;
     try {
@@ -1283,12 +1283,12 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
       _ctrl = false;
       _alt = false;
     });
-    final color = error ? '31' : '90';
     _terminal.cancelSequence(); // cut off with the connection
-    _write('\r\n\x1b[${color}m${_wrapped(message)}\x1b[0m\r\n');
+    _write('\r\n');
+    _say(message, color: error ? 31 : 90);
     if (_canAutoReconnect && _visible && _retries < _retryDelays.length) {
       final delay = _retryDelays[_retries++];
-      _write('\x1b[90mReconnecting in $delay s… (press Enter or tap ⟳ to retry now)\x1b[0m\r\n');
+      _say('Reconnecting in $delay s… (press Enter or tap ⟳ to retry now)');
       _retryTimer = Timer(Duration(seconds: delay), () {
         _stopCountdown();
         if (mounted && _status == _Status.closed && _canAutoReconnect) _connect();
@@ -1301,7 +1301,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
       // Files asked for: not to pop up over the terminal after some much
       // later login.
       _filesAfterLogin = false;
-      _write('\x1b[90mPress Enter or tap ⟳ to reconnect.\x1b[0m\r\n');
+      _say('Press Enter or tap ⟳ to reconnect.');
     }
     _report();
     _syncWakelock();
@@ -1496,7 +1496,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
       case SSHKnownHostStatus.known:
         return true;
       case SSHKnownHostStatus.revoked:
-        _write('\x1b[31mThe host key of ${_attempt.hostname} has been revoked.\x1b[0m\r\n');
+        _say('The host key of ${_attempt.hostname} has been revoked.', color: 31);
         return false;
       case SSHKnownHostStatus.unknown:
       case SSHKnownHostStatus.changed:
@@ -1520,7 +1520,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
       if (text.isNotEmpty && !text.endsWith('\n')) text += '\n';
       await Store.saveKnownHosts('$text$line\n');
     } catch (e) {
-      _write('\x1b[33mCould not save the host key: $e\x1b[0m\r\n');
+      _say('Could not save the host key: $e', color: 33);
     }
   }
 
@@ -1928,6 +1928,9 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
   // --------------------------------------------------------------- dialogs
 
   void _write(String text) => _terminal.write(text);
+
+  /// Writes [text], the app's own, on lines of its own; grey unless [color].
+  void _say(String text, {int color = 90}) => _write('\x1b[${color}m${_wrapped(text)}\x1b[0m\r\n');
 
   /// The compose bar and the keys row, so messages don't cover them.
   final _bottomBars = GlobalKey();
@@ -2347,7 +2350,8 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
                     await _showLinks();
                   case 'disconnect':
                     _disconnect();
-                    _write('\r\n\x1b[90mDisconnected.\x1b[0m\r\n');
+                    _write('\r\n');
+                    _say('Disconnected.');
                   case 'close':
                     await _closeSession();
                 }
