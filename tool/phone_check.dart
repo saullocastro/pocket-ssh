@@ -62,7 +62,9 @@ class _CheckState extends State<_Check> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
+    var n = 0;
     _terminal.onOutput = (data) {
+      if (data == 'o' && ++n == 2) return; // lost on purpose: the o of low
       // As the app does: anything but typing ends the word.
       _view.currentState?.forgetTyped(evenTyping: data.contains(RegExp(r'[\r\n]')));
       debugPrint('PHONE SENT ${jsonEncode(data)}');
