@@ -79,10 +79,14 @@ class CustomTextEditState extends State<CustomTextEdit> with TextInputClient {
     } else {
       if (oldWidget.readOnly && widget.focusNode.hasFocus) {
         _openInputConnection();
-      } else if (oldWidget.suggestions != widget.suggestions && hasInputConnection) {
+      } else if (oldWidget.suggestions != widget.suggestions || oldWidget.inputType != widget.inputType) {
         // Pocket SSH: the keyboard learns what it may do when it is attached.
-        _closeInputConnectionIfNeeded();
-        _openInputConnection();
+        if (hasInputConnection) {
+          _closeInputConnectionIfNeeded();
+          _openInputConnection();
+        } else {
+          _currentEditingState = _initEditingState;
+        }
       }
     }
   }
@@ -211,10 +215,10 @@ class CustomTextEditState extends State<CustomTextEdit> with TextInputClient {
 
   TextEditingValue get _initEditingState => widget.deleteDetection
       ? TextEditingValue(
-          // Pocket SSH: after blanks alone, Gboard at first takes the blanks
-          // for a part of the word and suggests little; after the end of a
-          // sentence it doesn't.
-          text: widget.suggestions && defaultTargetPlatform == TargetPlatform.android ? '. ' : '  ',
+          // Pocket SSH: after blanks alone, Gboard at first takes them for a
+          // part of the word and suggests little; after the end of a sentence
+          // it doesn't. It is the one asked for this type.
+          text: widget.suggestions && widget.inputType == TextInputType.url ? '. ' : '  ',
           selection: const TextSelection.collapsed(offset: 2),
         )
       : const TextEditingValue(

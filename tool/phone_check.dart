@@ -71,6 +71,7 @@ class _CheckState extends State<_Check> with WidgetsBindingObserver {
     };
     WidgetsBinding.instance.addObserver(this);
     SoftKeyboard.visible.addListener(didChangeMetrics);
+    SoftKeyboard.isGboard.addListener(() => debugPrint('PHONE GBOARD ${SoftKeyboard.isGboard.value}'));
     _terminal.write('> ');
     // Android ignores it until the window has the focus, so until it is there.
     Timer.periodic(const Duration(seconds: 2), (timer) {

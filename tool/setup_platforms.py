@@ -17,7 +17,12 @@ ORG = "io.github.saullocastro"
 
 MAIN_ACTIVITY = """package io.github.saullocastro.pocket_ssh
 
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.os.Build
+import android.provider.Settings
 import android.view.WindowInsets
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -26,8 +31,18 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
         val channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "pocket_ssh/keyboard")
+        channel.setMethodCallHandler { call, result ->
+            if (call.method == "name") result.success(keyboardName()) else result.notImplemented()
+        }
+        changed = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                channel.invokeMethod("name", keyboardName())
+            }
+        }
+        // Only the system may send this one.
+        registerReceiver(changed, IntentFilter(Intent.ACTION_INPUT_METHOD_CHANGED))
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
         var visible = false
         window.decorView.setOnApplyWindowInsetsListener { view, insets ->
             val now = insets.isVisible(WindowInsets.Type.ime())
@@ -38,6 +53,18 @@ class MainActivity : FlutterActivity() {
             view.onApplyWindowInsets(insets)
         }
     }
+
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        changed?.let { unregisterReceiver(it) }
+        changed = null
+        super.cleanUpFlutterEngine(flutterEngine)
+    }
+
+    private var changed: BroadcastReceiver? = null
+
+    /** The keyboard in use, as in com.example.keyboard/.Service. */
+    private fun keyboardName(): String? =
+        Settings.Secure.getString(contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)
 }
 """
 
@@ -112,11 +139,12 @@ def main() -> None:
         print("Patched", gradle.relative_to(ROOT))
 
     # Android: tell the app when a keyboard comes and goes, also a floating one,
-    # which takes no room (lib/services/soft_keyboard.dart).
+    # which takes no room, and which it is (lib/services/soft_keyboard.dart).
     activity = ROOT / "android/app/src/main/kotlin/io/github/saullocastro/pocket_ssh/MainActivity.kt"
     text = activity.read_text(encoding="utf-8")
-    if "pocket_ssh/keyboard" not in text:
-        if text.split() != """package io.github.saullocastro.pocket_ssh
+    if text != MAIN_ACTIVITY:
+        # As Flutter made it, or as an earlier version of this script did.
+        if "pocket_ssh/keyboard" not in text and text.split() != """package io.github.saullocastro.pocket_ssh
                 import io.flutter.embedding.android.FlutterActivity
                 class MainActivity : FlutterActivity()""".split():
             sys.exit(f"Unexpected {activity.relative_to(ROOT)}: update the keyboard patch in setup_platforms.py")

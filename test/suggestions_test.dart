@@ -17,7 +17,8 @@ void main() {
   final view = GlobalKey<TerminalViewState>();
   final focus = FocusNode();
 
-  Future<void> show(WidgetTester t, {bool suggestions = true}) async {
+  // As the app asks Gboard; the text the keyboard starts with is ". " there.
+  Future<void> show(WidgetTester t, {bool suggestions = true, TextInputType type = TextInputType.url}) async {
     await t.pumpWidget(MaterialApp(
       home: Scaffold(
         body: TerminalView(
@@ -26,19 +27,20 @@ void main() {
           focusNode: focus,
           deleteDetection: true,
           suggestions: suggestions,
+          suggestionsType: type,
         ),
       ),
     ));
     await t.pump();
   }
 
-  Future<void> open(WidgetTester t, {bool suggestions = true}) async {
+  Future<void> open(WidgetTester t, {bool suggestions = true, TextInputType type = TextInputType.url}) async {
     terminal = Terminal();
     out = StringBuffer();
     terminal.onOutput = out.write;
     await t.pumpWidget(const SizedBox());
     t.testTextInput.log.clear();
-    await show(t, suggestions: suggestions);
+    await show(t, suggestions: suggestions, type: type);
     view.currentState!.requestKeyboard();
     await t.pump();
   }
@@ -73,7 +75,6 @@ void main() {
     return letters.join();
   }
 
-  // In a text field, Gboard corrects words though autocorrect is off.
   testWidgets('the keyboard is told it may suggest, but not change, words', (t) async {
     await open(t);
     expect(config(t)['enableSuggestions'], isTrue);
@@ -94,14 +95,32 @@ void main() {
     expect(t.testTextInput.isVisible, isTrue);
   });
 
+  testWidgets('another keyboard gets another kind of field, and forgets the word begun', (t) async {
+    await open(t);
+    keyboard(t, '. hel');
+    await show(t, type: TextInputType.text);
+    expect((config(t)['inputType'] as Map)['name'], 'TextInputType.text');
+    expect(config(t)['enableSuggestions'], isTrue);
+    expect(told(t)['text'], '  ');
+    expect(view.currentState!.typedText, '');
+    keyboard(t, '  lo');
+    expect(out.toString(), 'hello');
+
+    // Changed while it is closed: what it starts with was not typed.
+    view.currentState!.closeKeyboard();
+    await t.pump();
+    await show(t);
+    expect(view.currentState!.typedText, '');
+    view.currentState!.requestKeyboard();
+    await t.pump();
+    expect(told(t)['text'], '. ');
+  });
+
   testWidgets('on an iPhone suggestions come with autocorrection, and dashes and quotes stay as typed', (t) async {
     debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
     try {
       await open(t);
       expect(config(t)['autocorrect'], isTrue);
-      // Its keyboard for web addresses has no space bar.
-      expect((config(t)['inputType'] as Map)['name'], 'TextInputType.text');
-      expect(told(t)['text'], '  ');
       expect(config(t)['smartDashesType'], '0');
       expect(config(t)['smartQuotesType'], '0');
       await show(t, suggestions: false);

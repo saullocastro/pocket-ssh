@@ -109,6 +109,11 @@ def noticed():
     return len(re.findall(r"PHONE (?:HEARD|SENT)", adb("logcat", "-d", "-v", "raw", "-s", "flutter")))
 
 
+def gboard():
+    """Whether the keyboard is Google's, as the app was told."""
+    return (re.findall(r"PHONE GBOARD (\w+)", adb("logcat", "-d", "-v", "raw", "-s", "flutter")) or ["never"])[-1]
+
+
 def told():
     """Whether there is a keyboard, and the room it takes, as the app was told."""
     return (re.findall(r"PHONE KEYBOARD (\w+ \S+)", adb("logcat", "-d", "-v", "raw", "-s", "flutter")) or ["never"])[-1]
@@ -216,6 +221,7 @@ def main():
     time.sleep(8)
     shot("1-keyboard")
     print("keyboard:", adb("shell", "settings get secure default_input_method"))
+    expect("the app knows it is Google's", gboard, "true")
     print(re.findall(r"inputType=\S+ imeOptions=\S+", adb("shell", "dumpsys input_method"))[:2])
     seen = nodes()
     print("nodes:", seen)
@@ -278,7 +284,9 @@ def main():
     press(enter)
     expect("Enter in the middle of a word", lambda: sent().split("\r")[-2:], ["low", ""])
     # Words that it would correct in other fields.
-    keys[" "], keys["\r"] = space, enter
+    keys[" "], keys["\r"], keys["/"] = space, enter, named("slash|/")
+    if not keys["/"]:
+        fail("no / on the keyboard: is it the one for web addresses?")
     for text in ("teh ", "git comit ", "recieve ", " ls ", "./teh "):
         word(text)
         expect("typed as it is", lambda: sent().split("\r")[-1], text)
@@ -292,6 +300,9 @@ def main():
     time.sleep(2)
     print("swiped: %r (sent %r)" % (line(), sent()))
     shot("4-swiped")
+    for do in ("enable", "set"):
+        print(adb("shell", "ime %s %s/.FloatingKeyboard" % (do, APP)))
+    expect("the app hears of another keyboard", gboard, "false")
     floating()
     if APP in adb("logcat", "-d", "-b", "crash"):
         fail("it crashed")
