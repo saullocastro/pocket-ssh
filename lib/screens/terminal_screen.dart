@@ -1609,7 +1609,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
         _ => '',
       };
       if (why.trim().isNotEmpty) return 'Could not set up a secure connection: ${why.trim()}.';
-      return 'Login did not complete: ${e.message}';
+      return 'Login did not complete: ${e.message.replaceFirst(RegExp(r'[\s.]+$'), '')}.';
     }
     if (e is SSHHostkeyError) return 'Host key not accepted. Connection closed.';
     if (e is SSHKeyDecodeError) {

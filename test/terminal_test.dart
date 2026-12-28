@@ -3319,7 +3319,7 @@ void main() {
       await overTime(tester, () => given.length >= most, seconds: 60);
       if (how == 'refuse') await answer(tester, 'Password', null);
       await until(tester, () => s.status == SessionStatus.closed);
-      if (how == 'cut') expect(said(s), contains('That happened 3 logins in a row, so the server may be turning you away.'));
+      if (how == 'cut') expect(said(s), matches(RegExp(r'[^.]\. That happened 3 logins in a row, so the server may be turning you away\.')));
       await overTime(tester, () => false, seconds: 40);
       for (var i = 0; i < 3; i++) {
         await goAway(tester);
