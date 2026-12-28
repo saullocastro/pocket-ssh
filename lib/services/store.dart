@@ -85,9 +85,22 @@ class Store {
     }
   }
 
+  /// How many logins to host [id] in a row were cut off by now; a refused
+  /// one counts as [refused].
+  static Future<int> failedLogins(String id) async => int.tryParse(await pref('failed_logins_$id') ?? '') ?? 0;
+  static const refused = 3;
+
+  static Future<void> setFailedLogins(String id, int n) async {
+    if (n == 0) {
+      if (await pref('failed_logins_$id') != null) await removePref('failed_logins_$id');
+    } else if ((await loadHosts()).any((h) => h.id == id)) {
+      await setPref('failed_logins_$id', '$n');
+    }
+  }
+
   /// Forgets what is kept about host [id] besides the host itself.
   static Future<void> forget(String id) async {
-    for (final key in ['draft_$id', 'font_$id', 'columns_$id', 'sftp_path_$id']) {
+    for (final key in ['draft_$id', 'font_$id', 'columns_$id', 'sftp_path_$id', 'failed_logins_$id']) {
       await removePref(key);
     }
   }

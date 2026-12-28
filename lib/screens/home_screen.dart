@@ -66,7 +66,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         for (final id in last.ids) {
           final host = hosts[id];
           if (host == null || _sessions.forHost(id) != null) continue;
-          final s = _sessions.open(host);
+          final s = _sessions.open(host, again: true);
           if (id == last.current) shown = s;
         }
         final show = touched ? before : shown;

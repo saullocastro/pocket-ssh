@@ -2,6 +2,13 @@
 
 Newest first. Each `## X.Y.Z (date)` section becomes the notes of the GitHub Release for `vX.Y.Z`.
 
+## 1.7.7 (2026-12-28)
+
+- **After a login that failed, the app no longer logs in by itself when it starts.** The system closes the app now and then, and at the next start it opens your sessions again. If the server had refused the login, that was one more failed login at each start, and servers may ban who has too many. Now the session says so, and waits until you press Enter or tap ⟳.
+- **A server that turns you away by hanging up is recognised.** That looks like a network that broke, so the app went on trying: six times, and again each time you came back to it. Now it stops after three logins in a row that were cut off.
+- What answers at a wrong port and only repeats what it was sent is no longer taken for an SSH server.
+- The password box no longer says that the key was not enough, which it can't know, but that the key alone does not log you in.
+
 ## 1.7.6 (2026-12-28)
 
 - **The passphrase of a key is asked for only once an SSH server has greeted.** Since 1.7.4 the app first checked that the connection was taken. But a machine that hangs still takes it, and some VPNs take it in the place of a machine that is off, so the passphrase could be asked for in vain. Now the app says so instead: that the server took the connection and said nothing, that it closed it, or what it said in place of a greeting, such as that it is too busy.

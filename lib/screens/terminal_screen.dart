@@ -293,7 +293,45 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     _composeFocus.addListener(_onComposeFocus);
     _compose.addListener(_draftChanged);
     _loadPrefs();
-    _connect();
+    widget.session?.again ?? false ? _connectAgain() : _connect();
+  }
+
+  /// The app was started again with this session open: connects, unless the
+  /// last login failed. Servers ban who fails to log in again and again, and
+  /// Android may close the app many times a day.
+  Future<void> _connectAgain() async {
+    final gen = _generation;
+    var failed = 0;
+    try {
+      failed = await Store.failedLogins(h.id);
+    } catch (_) {
+      // Then as ever.
+    }
+    if (!mounted || gen != _generation) return;
+    _cuts = failed;
+    if (failed < Store.refused) return _connect();
+    setState(() => _status = _Status.closed);
+    _say('The last login to ${h.title} did not succeed. Servers may ban who tries again and again, so the app leaves it to you to try once more.');
+    _say('Press Enter or tap ⟳ to connect.');
+    _report();
+    _syncWakelock();
+  }
+
+  /// Whether this attempt got as far as the login, with something to log in
+  /// with.
+  bool _loginBegan = false;
+  bool get _offered => _loginBegan && (_offersKey || _passwordsSent > 0 || _answered.isNotEmpty);
+  bool _offersKey = false;
+
+  /// How many logins in a row ended with a cut connection. Once or twice, that
+  /// is the network's doing; a server may turn someone away like that too.
+  int _cuts = 0;
+
+  /// One after the other: the last one counts.
+  Future<void> _noted = Future.value();
+  void _noteFailed(int n) {
+    final id = h.id;
+    _noted = _noted.then((_) => Store.setFailedLogins(id, n)).catchError((Object _) {});
   }
 
   Future<void> _loadPrefs() async {
@@ -1111,7 +1149,8 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     final sub = socket.stream.listen(
       (data) {
         heard += latin1.decode(data);
-        if (heard.contains('SSH-')) end(true);
+        // At the start of a line: some servers repeat what we said.
+        if (RegExp('^SSH-', multiLine: true).hasMatch(heard)) end(true);
         if (heard.length > 10000) end(false);
       },
       onError: (Object e) {
@@ -1167,6 +1206,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     _passwordsSent = 0;
     _answered.clear();
     _given.clear();
+    _loginBegan = _offersKey = false;
     setState(() => _status = _Status.connecting);
     _report();
     _syncWakelock();
@@ -1196,7 +1236,10 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
         return;
       }
 
-      if (identities != null && identities.isNotEmpty) _given.add(_Given.key);
+      if (identities != null && identities.isNotEmpty) {
+        _given.add(_Given.key);
+        _offersKey = true;
+      }
       client = SSHClient(
         socket,
         username: _attempt.username,
@@ -1205,8 +1248,11 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
         algorithms: SSHAlgorithms(
           hostkey: known.hostKeyAlgorithms(_attempt.hostname, port: _attempt.port),
         ),
-        onVerifyHostKeyBlob: (type, fingerprint, hostKey) =>
-            _verifyHostKey(known, fingerprint, hostKey),
+        onVerifyHostKeyBlob: (type, fingerprint, hostKey) async {
+          final ok = await _verifyHostKey(known, fingerprint, hostKey);
+          if (ok && gen == _generation) _loginBegan = true;
+          return ok;
+        },
         // First ask which ways the server takes, as ssh does: no password
         // is asked for, or sent, that it has no use for.
         preferredAuthMethods: const [
@@ -1228,6 +1274,8 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
 
       await client.authenticated;
       _loggedInOnce = true;
+      _cuts = 0;
+      _noteFailed(0);
       if (gen == _generation) _attemptLoggedIn = true;
       if (gen == _generation) _watchLogin(gen, client, _sessionTimeout);
       if (debugBeforeShell != null) await debugBeforeShell!();
@@ -1336,6 +1384,12 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
           e is SSHKeyDecodeError) {
         _loggedInOnce = false;
       }
+      final cut = abort && _offered && _questionsOpen == 0;
+      if (cut) _cuts++;
+      final turnedAway = cut && _cuts >= Store.refused;
+      if (turnedAway) _loggedInOnce = false;
+      if (cut) _noteFailed(_cuts);
+      if (e is SSHAuthError && !abort && _offered) _noteFailed(Store.refused);
       // Refused: not to be sent again unasked. (Not when it was accepted, and
       // the server then asked for more.)
       if (!_questionCancelled &&
@@ -1343,7 +1397,11 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
           (e is SSHAuthFailError || (e is SSHAuthAbortError && e.reason is SSHDisconnectError))) {
         _typedPassword = null;
       }
-      _onClosed(gen, _describe(e), error: true);
+      _onClosed(
+        gen,
+        '${_describe(e)}${turnedAway ? ' That happened $_cuts logins in a row, so the server may be turning you away. The app does not try again by itself.' : ''}',
+        error: true,
+      );
     }
   }
 
@@ -1597,10 +1655,12 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
       _passwordsSent++;
       return known;
     }
+    // Noted now: the app may be closed while the question waits.
+    if (afterKey || again) _noteFailed(Store.refused);
     final gen = _generation;
     final p = await _askText(
       title: 'Password',
-      message: '${_attempt.address}\n${again ? 'The server did not accept the password. Try again.' : 'The server has answered, and asks for your password.${afterKey ? ' The key alone was not enough.' : ''}'}',
+      message: '${_attempt.address}\n${again ? 'The server did not accept the password. Try again.' : 'The server has answered, and asks for your password.${afterKey ? ' The key alone does not log you in here.' : ''}'}',
     );
     // Of an attempt given up meanwhile: no matter for the one after it.
     if (gen != _generation) return null;

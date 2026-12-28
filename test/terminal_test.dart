@@ -783,7 +783,7 @@ void main() {
   /// held comes in once the mode is neither 'stall' nor 'downhold'.
   /// [count] is how many connections were made, [closed] how many of them the
   /// app has closed.
-  Future<({int port, void Function() drop, Future<void> Function(String) mode, int Function() count, int Function() closed})> proxy(WidgetTester tester) async {
+  Future<({int port, void Function() drop, Future<void> Function(String) mode, int Function() count, int Function() closed})> proxy(WidgetTester tester, {int? to}) async {
     final r = (await tester.runAsync(() async {
       ServerSocket? server = await ServerSocket.bind('127.0.0.1', 0);
       final port0 = server.port;
@@ -820,7 +820,7 @@ void main() {
               drips.add(c);
               return;
             }
-            if (const {'web', 'shy', 'busy', 'rstlate'}.contains(m)) {
+            if (const {'web', 'echo', 'shy', 'busy', 'rstlate'}.contains(m)) {
               // Both say nothing until the client has.
               final spoke = Completer<void>();
               final all = StreamController<List<int>>();
@@ -832,6 +832,11 @@ void main() {
               if (m == 'rstlate') return rst();
               if (m == 'busy') {
                 c.write('Exceeded MaxStartups\r\n');
+                await c.close();
+                return;
+              }
+              if (m == 'echo') {
+                c.write("HTTP/1.0 400 Bad request syntax ('SSH-2.0-PocketSSH')\r\n");
                 await c.close();
                 return;
               }
@@ -848,7 +853,7 @@ void main() {
               return;
             }
             try {
-              final up = await Socket.connect('127.0.0.1', port);
+              final up = await Socket.connect('127.0.0.1', to ?? port);
               up.done.ignore();
               open..add(c)..add(up);
               // 'freeze': nothing gets through any more, and nothing closes.
@@ -907,7 +912,7 @@ void main() {
       );
     }))!;
     addTearDown(() => tester.runAsync(() => r.mode('down')));
-    final line = storage['known_hosts_v1']!.trim().split('\n').first;
+    final line = storage['known_hosts_v1']!.trim().split('\n').firstWhere((l) => l.startsWith(SSHKnownHosts.hostName('127.0.0.1', port: to ?? port)));
     final key = line.substring(line.indexOf(' ') + 1);
     storage['known_hosts_v1'] = '${storage['known_hosts_v1']}${SSHKnownHosts.hostName('127.0.0.1', port: r.port)} $key\n';
     return r;
@@ -1654,6 +1659,7 @@ void main() {
     for (final (mode, text) in [
       ('hangup', 'closed it without a word.'),
       ('web', 'said: "HTTP/1.1 400 Bad Request". It may be too busy for the moment, or port ${p.port} is not for SSH.'),
+      ('echo', 'said: "HTTP/1.0 400 Bad request syntax'),
       ('busy', 'did not greet as an SSH server does, but said: "Exceeded MaxStartups".'),
       ('rst', 'Connection reset by peer'),
       ('rstlate', 'Connection reset by peer'),
@@ -1911,7 +1917,7 @@ void main() {
     await until(tester, () => s.status == SessionStatus.closed);
     s = sessions.open(Host(id: 'h-key', hostname: '127.0.0.1', port: port, username: 'shell', auth: AuthMethod.key, privateKey: encryptedKey));
     await answer(tester, 'Key passphrase', 'secret');
-    expect(await answer(tester, 'Password', 'bad'), contains('asks for your password. The key alone was not enough.'));
+    expect(await answer(tester, 'Password', 'bad'), contains('asks for your password. The key alone does not log you in here.'));
     expect(await answer(tester, 'Password', 'pw'), allOf(contains('did not accept the password'), isNot(contains('key'))));
     await until(tester, () => s.status == SessionStatus.connected);
     expect(s.status, SessionStatus.connected);
@@ -3291,6 +3297,116 @@ void main() {
     expect(note, findsOneWidget);
     await connected(tester, s);
     expect((await Store.draft('h-px')).unsure, isFalse);
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  for (final (how, most) in [('refuse', 1), ('cut', 3)]) {
+    testWidgets('a server that turns the login away ($how) is not asked again and again', (tester) async {
+      final away = File('${dir.path}/away-$how'), given = <String>[];
+      final port = await extraServer(tester, ['--turn-away', away.path], trust: true, given: given);
+      final p = await proxy(tester, to: port);
+      final host = Host(id: 'h-away', hostname: '127.0.0.1', port: p.port, username: 'shell', password: 'pw');
+      await Store.saveHosts([host]);
+      var sessions = await home(tester);
+      var s = sessions.open(host);
+      await until(tester, () => s.status == SessionStatus.connected);
+      expect((given.length, await Store.failedLogins('h-away')), (1, 0));
+      given.clear();
+      away.writeAsStringSync(how);
+      p.drop();
+      // It is tried by itself, and then left alone: with time, coming back
+      // to the app, and starting it again.
+      await overTime(tester, () => given.length >= most, seconds: 60);
+      if (how == 'refuse') await answer(tester, 'Password', null);
+      await until(tester, () => s.status == SessionStatus.closed);
+      if (how == 'cut') expect(said(s), contains('That happened 3 logins in a row, so the server may be turning you away.'));
+      await overTime(tester, () => false, seconds: 40);
+      for (var i = 0; i < 3; i++) {
+        await goAway(tester);
+        await comeBack(tester);
+        await overTime(tester, () => false, seconds: 5);
+      }
+      for (var i = 0; i < 2; i++) {
+        sessions = await startAgain(tester);
+        s = sessions.all.single;
+        await until(tester, () => s.status == SessionStatus.closed);
+        expect(said(s), contains('did not succeed. Servers may ban who tries again and again'));
+        await overTime(tester, () => false, seconds: 5);
+      }
+      expect((given.length, s.status), (most, SessionStatus.closed));
+      // Asked to, it does; and once let in, all is as before.
+      away.deleteSync();
+      await tester.tap(find.byTooltip('Reconnect').hitTestable());
+      await until(tester, () => s.status == SessionStatus.connected);
+      expect((s.status, await Store.failedLogins('h-away')), (SessionStatus.connected, 0));
+      sessions = await startAgain(tester);
+      await until(tester, () => sessions.all.single.status == SessionStatus.connected);
+      expect(sessions.all.single.status, SessionStatus.connected);
+      await closeHome(tester, sessions);
+    }, skip: python == null);
+  }
+
+  testWidgets('a refused key is not sent again when the app starts', (tester) async {
+    final port = await extraServer(tester, ['--auth', 'key'], trust: true);
+    await Store.saveHosts([Host(id: 'h-key', hostname: '127.0.0.1', port: port, username: 'shell', auth: AuthMethod.key, privateKey: encryptedKey, passphrase: 'secret')]);
+    var sessions = await home(tester);
+    sessions.open((await Store.loadHosts()).single);
+    await until(tester, () => sessions.all.single.status == SessionStatus.closed);
+    expect(said(sessions.all.single), contains('did not accept the key'));
+    sessions = await startAgain(tester);
+    await until(tester, () => sessions.all.single.status == SessionStatus.closed);
+    expect(said(sessions.all.single), allOf(contains('did not succeed'), isNot(contains('Connecting to'))));
+    // A host that is deleted leaves nothing behind.
+    expect(await Store.failedLogins('h-key'), Store.refused);
+    await Store.forget('h-key');
+    expect(await Store.failedLogins('h-key'), 0);
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('nor is a password, when the app was closed while it asked for another', (tester) async {
+    final away = File('${dir.path}/away-asking')..writeAsStringSync('refuse'), given = <String>[];
+    final port = await extraServer(tester, ['--turn-away', away.path], trust: true, given: given);
+    await Store.saveHosts([Host(id: 'h-away', hostname: '127.0.0.1', port: port, username: 'shell', password: 'pw')]);
+    var sessions = await home(tester);
+    sessions.open((await Store.loadHosts()).single);
+    await until(tester, () => find.text('Password').evaluate().isNotEmpty);
+    sessions = await startAgain(tester);
+    await until(tester, () => sessions.all.single.status == SessionStatus.closed);
+    expect(said(sessions.all.single), contains('did not succeed'));
+    expect(given, ['pw']);
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('logins cut off are counted from one start of the app to the next', (tester) async {
+    final away = File('${dir.path}/away-starts'), given = <String>[];
+    final port = await extraServer(tester, ['--turn-away', away.path], trust: true, given: given);
+    final host = Host(id: 'h-away', hostname: '127.0.0.1', port: port, username: 'shell', password: 'pw');
+    await Store.saveHosts([host]);
+    away.writeAsStringSync('cut');
+    var sessions = await home(tester);
+    sessions.open(host);
+    for (var i = 1; i <= 5; i++) {
+      await until(tester, () => sessions.all.single.status == SessionStatus.closed);
+      expect(given.length, i.clamp(1, 3));
+      sessions = await startAgain(tester);
+    }
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('a network that fails before the login is no refusal', (tester) async {
+    final p = await proxy(tester);
+    final sessions = await home(tester);
+    await Store.saveHosts([Host(id: 'h-px', hostname: '127.0.0.1', port: p.port, username: 'shell', password: 'pw')]);
+    final s = await throughProxy(tester, sessions, p.port);
+    await tester.runAsync(() => p.mode('reset'));
+    p.drop();
+    final before = p.count();
+    await overTime(tester, () => p.count() >= before + 4, seconds: 60);
+    expect(p.count(), greaterThanOrEqualTo(before + 4));
+    expect(await Store.failedLogins('h-px'), 0);
+    await tester.runAsync(() => p.mode('ok'));
+    await connected(tester, s);
+    expect(s.status, SessionStatus.connected);
     await closeHome(tester, sessions);
   }, skip: python == null);
 
