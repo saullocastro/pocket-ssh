@@ -19,7 +19,7 @@ Listens on 127.0.0.1 on a free port, accepts user "test" with password
                   one of 8 letters or more ("change"); prints each password and code it
                   is given as "GIVEN <text>"
 --turn-away FILE  while FILE exists, refuse every password; if it has the text
-                  "cut", by hanging up. Prints each as "GIVEN <text>", as --auth
+                  "cut", by hanging up; "hang", never answer. Prints each as "GIVEN <text>", as --auth
 --port N          listen on port N instead of a free one
 --screens DIR     answer a shell request with the text in DIR/<user>.txt
                   (as --demo), and print each piece of input the client
@@ -92,8 +92,11 @@ class Server(asyncssh.SSHServer):
         given(password)
         if TURN_AWAY and os.path.exists(TURN_AWAY):
             with open(TURN_AWAY) as f:
-                if f.read() == "cut":
-                    self.conn.abort()
+                how = f.read()
+            if how == "hang":
+                return asyncio.sleep(1000, False)
+            if how == "cut":
+                self.conn.abort()
             return False
         right = (ANY_USER or username == "test") and password == "pw"
         if right and AUTH == "both":

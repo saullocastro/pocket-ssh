@@ -3310,7 +3310,7 @@ void main() {
       var sessions = await home(tester);
       var s = sessions.open(host);
       await until(tester, () => s.status == SessionStatus.connected);
-      expect((given.length, await Store.failedLogins('h-away')), (1, 0));
+      expect((given.length, await Store.failedLogins('h-away')), (1, null));
       given.clear();
       away.writeAsStringSync(how);
       p.drop();
@@ -3330,15 +3330,32 @@ void main() {
         sessions = await startAgain(tester);
         s = sessions.all.single;
         await until(tester, () => s.status == SessionStatus.closed);
-        expect(said(s), contains('did not succeed. Servers may ban who tries again and again'));
+        expect(said(s), contains('was not completed. Servers may ban who tries again and again'));
         await overTime(tester, () => false, seconds: 5);
       }
       expect((given.length, s.status), (most, SessionStatus.closed));
+      // A refusal stands. What was cut off may have been the network: later,
+      // coming back is worth one more try, and so is a start.
+      addTearDown(() => TerminalScreenState.debugNow = DateTime.now);
+      for (final hours in [2, 4]) {
+        TerminalScreenState.debugNow = () => DateTime.now().add(Duration(hours: hours));
+        if (hours == 4) {
+          sessions = await startAgain(tester);
+          s = sessions.all.single;
+        }
+        for (var i = 0; i < 3; i++) {
+          await goAway(tester);
+          await comeBack(tester);
+          await overTime(tester, () => false, seconds: 20);
+        }
+        await until(tester, () => s.status == SessionStatus.closed);
+        expect(given.length, how == 'cut' ? most + hours ~/ 2 : most);
+      }
       // Asked to, it does; and once let in, all is as before.
       away.deleteSync();
       await tester.tap(find.byTooltip('Reconnect').hitTestable());
       await until(tester, () => s.status == SessionStatus.connected);
-      expect((s.status, await Store.failedLogins('h-away')), (SessionStatus.connected, 0));
+      expect((s.status, await Store.failedLogins('h-away')), (SessionStatus.connected, null));
       sessions = await startAgain(tester);
       await until(tester, () => sessions.all.single.status == SessionStatus.connected);
       expect(sessions.all.single.status, SessionStatus.connected);
@@ -3355,11 +3372,11 @@ void main() {
     expect(said(sessions.all.single), contains('did not accept the key'));
     sessions = await startAgain(tester);
     await until(tester, () => sessions.all.single.status == SessionStatus.closed);
-    expect(said(sessions.all.single), allOf(contains('did not succeed'), isNot(contains('Connecting to'))));
+    expect(said(sessions.all.single), allOf(contains('was not completed'), isNot(contains('Connecting to'))));
     // A host that is deleted leaves nothing behind.
-    expect(await Store.failedLogins('h-key'), Store.refused);
+    expect((await Store.failedLogins('h-key'))?.refused, isTrue);
     await Store.forget('h-key');
-    expect(await Store.failedLogins('h-key'), 0);
+    expect(await Store.failedLogins('h-key'), isNull);
     await closeHome(tester, sessions);
   }, skip: python == null);
 
@@ -3372,8 +3389,88 @@ void main() {
     await until(tester, () => find.text('Password').evaluate().isNotEmpty);
     sessions = await startAgain(tester);
     await until(tester, () => sessions.all.single.status == SessionStatus.closed);
-    expect(said(sessions.all.single), contains('did not succeed'));
+    expect(said(sessions.all.single), contains('was not completed'));
     expect(given, ['pw']);
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  for (final (how, auth, key, sent) in [('password', 'asks', false, 1), ('key', 'code', true, 0)]) {
+    testWidgets('nor when the server asks in its own words, after a $how', (tester) async {
+      final given = <String>[];
+      final port = await extraServer(tester, ['--auth', auth], trust: true, given: given);
+      await Store.saveHosts([
+        Host(id: 'h-own', hostname: '127.0.0.1', port: port, username: 'shell', password: 'no', auth: key ? AuthMethod.key : AuthMethod.password, privateKey: key ? encryptedKey : null, passphrase: key ? 'secret' : null),
+      ]);
+      var sessions = await home(tester);
+      sessions.open((await Store.loadHosts()).single);
+      await until(tester, () => find.byType(AlertDialog).evaluate().isNotEmpty);
+      expect(find.byType(AlertDialog), findsOneWidget);
+      sessions = await startAgain(tester);
+      await until(tester, () => sessions.all.single.status == SessionStatus.closed);
+      expect(said(sessions.all.single), contains('was not completed'));
+      expect(given, hasLength(sent));
+      await closeHome(tester, sessions);
+    }, skip: python == null);
+  }
+
+  testWidgets('logins that get no answer are tried until the server is well', (tester) async {
+    final away = File('${dir.path}/away-hang'), given = <String>[];
+    final port = await extraServer(tester, ['--turn-away', away.path], trust: true, given: given);
+    final p = await proxy(tester, to: port);
+    await Store.saveHosts([Host(id: 'h-away', hostname: '127.0.0.1', port: p.port, username: 'shell', password: 'pw')]);
+    final sessions = await home(tester);
+    final s = sessions.open((await Store.loadHosts()).single);
+    await until(tester, () => s.status == SessionStatus.connected);
+    given.clear();
+    away.writeAsStringSync('hang');
+    p.drop();
+    await overTime(tester, () => given.length >= 4, seconds: 240);
+    expect(given, hasLength(4));
+    expect(await Store.failedLogins('h-away'), isNull);
+    away.deleteSync();
+    await connected(tester, s, seconds: 90);
+    expect(s.status, SessionStatus.connected);
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('a cut does not undo a refusal, nor count with those of long ago', (tester) async {
+    final away = File('${dir.path}/away-both')..writeAsStringSync('cut'), given = <String>[];
+    final port = await extraServer(tester, ['--turn-away', away.path], trust: true, given: given);
+    await Store.saveHosts([Host(id: 'h-away', hostname: '127.0.0.1', port: port, username: 'shell', password: 'pw')]);
+    await Store.noteCutLogins('h-away', 2, DateTime.now().subtract(const Duration(hours: 2)));
+    var sessions = await home(tester);
+    sessions.open((await Store.loadHosts()).single);
+    sessions = await startAgain(tester);
+    await until(tester, () => sessions.all.single.status == SessionStatus.closed);
+    expect((await Store.failedLogins('h-away'))?.cuts, 1);
+    await Store.noteRefusedLogin('h-away');
+    sessions = await startAgain(tester);
+    await until(tester, () => sessions.all.single.status == SessionStatus.closed);
+    final before = given.length;
+    await tester.tap(find.byTooltip('Reconnect').hitTestable());
+    await until(tester, () => given.length > before && sessions.all.single.status == SessionStatus.closed);
+    expect(given.length, before + 1);
+    expect(said(sessions.all.single), isNot(contains('in a row')));
+    expect((await Store.failedLogins('h-away'))?.refused, isTrue);
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('a host edited to log in in another way may be tried again', (tester) async {
+    await Store.saveHosts([Host(id: 'h-edit', label: 'Mine', hostname: '127.0.0.1', port: port, username: 'nobody', password: 'pw')]);
+    await Store.noteRefusedLogin('h-edit');
+    final sessions = await home(tester);
+    Future<void> change(String field, String to) async {
+      await tester.longPress(find.textContaining('@127.0.0.1').hitTestable());
+      await tester.pumpAndSettle();
+      await tester.enterText(find.widgetWithText(TextField, field), to);
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+    }
+
+    await change('Mine', 'My server');
+    expect((await Store.failedLogins('h-edit'))?.refused, isTrue);
+    await change('nobody', 'shell');
+    expect(await Store.failedLogins('h-edit'), isNull);
     await closeHome(tester, sessions);
   }, skip: python == null);
 
@@ -3403,7 +3500,7 @@ void main() {
     final before = p.count();
     await overTime(tester, () => p.count() >= before + 4, seconds: 60);
     expect(p.count(), greaterThanOrEqualTo(before + 4));
-    expect(await Store.failedLogins('h-px'), 0);
+    expect(await Store.failedLogins('h-px'), isNull);
     await tester.runAsync(() => p.mode('ok'));
     await connected(tester, s);
     expect(s.status, SessionStatus.connected);

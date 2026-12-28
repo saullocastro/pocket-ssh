@@ -85,17 +85,29 @@ class Store {
     }
   }
 
-  /// How many logins to host [id] in a row were cut off by now; a refused
-  /// one counts as [refused].
-  static Future<int> failedLogins(String id) async => int.tryParse(await pref('failed_logins_$id') ?? '') ?? 0;
-  static const refused = 3;
+  /// What went wrong with the last logins to host [id]: refused, or cut off
+  /// so many times in a row, the last time [at]. `null` after one that worked.
+  static Future<({bool refused, int cuts, DateTime at})?> failedLogins(String id) async {
+    final parts = (await pref('failed_logins_$id') ?? '').split(' ');
+    final ms = parts.length == 2 ? int.tryParse(parts[1]) : null;
+    if (ms == null) return null;
+    return (refused: parts[0] == 'refused', cuts: int.tryParse(parts[0]) ?? 0, at: DateTime.fromMillisecondsSinceEpoch(ms));
+  }
 
-  static Future<void> setFailedLogins(String id, int n) async {
-    if (n == 0) {
-      if (await pref('failed_logins_$id') != null) await removePref('failed_logins_$id');
-    } else if ((await loadHosts()).any((h) => h.id == id)) {
-      await setPref('failed_logins_$id', '$n');
-    }
+  static Future<void> noteRefusedLogin(String id) => _noteLogin(id, 'refused ${DateTime.now().millisecondsSinceEpoch}');
+
+  /// A cut says nothing new about a login that was refused before.
+  static Future<void> noteCutLogins(String id, int cuts, DateTime at) async {
+    if ((await failedLogins(id))?.refused ?? false) return;
+    await _noteLogin(id, '$cuts ${at.millisecondsSinceEpoch}');
+  }
+
+  static Future<void> _noteLogin(String id, String what) async {
+    if ((await loadHosts()).any((h) => h.id == id)) await setPref('failed_logins_$id', what);
+  }
+
+  static Future<void> forgetFailedLogins(String id) async {
+    if (await pref('failed_logins_$id') != null) await removePref('failed_logins_$id');
   }
 
   /// Forgets what is kept about host [id] besides the host itself.

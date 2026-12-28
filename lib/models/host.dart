@@ -48,6 +48,16 @@ class Host {
 
   String get address => port == 22 ? '$username@$hostname' : '$username@$hostname:$port';
 
+  /// Whether [other] logs in to the same server in the same way.
+  bool logsInAs(Host other) =>
+      hostname == other.hostname &&
+      port == other.port &&
+      username == other.username &&
+      auth == other.auth &&
+      password == other.password &&
+      privateKey == other.privateKey &&
+      passphrase == other.passphrase;
+
   Host copy({String? id}) => Host(
         id: id ?? this.id,
         label: label,
