@@ -88,6 +88,13 @@ class _Cancelled implements Exception {
   const _Cancelled();
 }
 
+/// The connection was taken, but no SSH server greeted.
+class _NoGreeting implements Exception {
+  const _NoGreeting(this.message);
+
+  final String message;
+}
+
 class TerminalScreen extends StatefulWidget {
   const TerminalScreen({
     super.key,
@@ -1089,6 +1096,57 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
   Future<SSHSocket> _open() =>
       SSHSocket.connect(_attempt.hostname, _attempt.port, timeout: const Duration(seconds: 15));
 
+  /// Waits until the server greets as SSH servers do. That a connection is
+  /// taken says little: a machine that hangs still does so, and some VPNs do
+  /// it for a machine that is off.
+  Future<void> _greeted() async {
+    final socket = await _open();
+    socket.done.ignore(); // an error comes on the stream too
+    var heard = '';
+    final greeted = Completer<bool>();
+    void end(bool ok) {
+      if (!greeted.isCompleted) greeted.complete(ok);
+    }
+
+    final sub = socket.stream.listen(
+      (data) {
+        heard += latin1.decode(data);
+        if (heard.contains('SSH-')) end(true);
+        if (heard.length > 10000) end(false);
+      },
+      onError: (Object e) {
+        if (!greeted.isCompleted) greeted.completeError(e);
+      },
+      onDone: () => end(false),
+    );
+    try {
+      // Our own greeting first: some wait for that.
+      socket.sink.add(latin1.encode('SSH-2.0-PocketSSH\r\n'));
+      var late = false;
+      final ok = await greeted.future.timeout(_loginTimeout, onTimeout: () {
+        late = true;
+        return false;
+      });
+      if (ok) return;
+      // A busy server says so in place of its greeting ("Exceeded
+      // MaxStartups"); a web server says something else.
+      final said = heard
+          .split(RegExp(r'[\r\n]'))
+          .map((l) => l.replaceAll(RegExp(r'[^ -~]'), '').trim())
+          .firstWhere((l) => l.isNotEmpty, orElse: () => '');
+      if (said.isNotEmpty) {
+        throw _NoGreeting('$_server did not greet as an SSH server does, but said: "${said.length > 100 ? '${said.substring(0, 100)}…' : said}". '
+            'It may be too busy for the moment, or port ${_attempt.port} is not for SSH.');
+      }
+      throw _NoGreeting(late
+          ? _silent(_loginTimeout)
+          : '$_server took the connection, but closed it without a word. It may be starting up or overloaded.');
+    } finally {
+      unawaited(sub.cancel());
+      socket.destroy();
+    }
+  }
+
   Future<void> _connect() async {
     final gen = ++_generation;
     _attemptLoggedIn = false;
@@ -1118,11 +1176,10 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     SSHClient? client;
     try {
       // There is no use in typing a passphrase for a server that can't be
-      // reached. The login gets a connection of its own: what this one says
-      // doesn't matter (some wait for the client to speak first), and it may
-      // be long gone when the passphrase is there.
+      // reached. The login gets a connection of its own: this one may be long
+      // gone when the passphrase is there.
       if (_asksPassphrase) {
-        (await _open()).destroy();
+        await _greeted();
         if (gen != _generation) return;
       }
       final identities = await _loadIdentities();
@@ -1406,7 +1463,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
   String get _server => _attempt.label.trim().isEmpty ? _attempt.hostname : _attempt.label.trim();
 
   String _silent(Duration time) => '$_server took the connection, but said nothing in ${time.inSeconds} s. '
-      '${_loggedInOnce ? 'It may be overloaded, or the network was cut off.' : 'It may be starting up or overloaded, or port ${_attempt.port} is not for SSH.'}';
+      '${_loggedInOnce ? 'It may be overloaded, or the network was cut off.' : 'It may be starting up or overloaded, a VPN may have taken the connection in its place, or port ${_attempt.port} is not for SSH.'}';
 
   /// What to say of a login that the server refused. Only what it was given
   /// in the last step is sure to be refused: the steps before may have been
@@ -1439,6 +1496,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
 
   String _describe(Object e) {
     if (e is _Cancelled) return 'Cancelled.';
+    if (e is _NoGreeting) return e.message;
     if (e is SSHAuthFailError) return _questionCancelled ? 'Cancelled.' : _refused;
     if (e is SSHAuthAbortError && e.reason is SSHHostkeyError) {
       return 'Host key not accepted. Connection closed.';
@@ -1466,6 +1524,8 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
       return 'The private key could not be read. Is the passphrase right?';
     }
     if (e is SSHSocketError) return _broke(e.error);
+    // (An OSError: the connection was gone again before it could be used.)
+    if (e is OSError) return unreachable(SocketException(e.message, osError: e), _server, _attempt.hostname, _attempt.port);
     if (e is SocketException) {
       if (_status == _Status.connected) return _broke(e);
       return unreachable(e, _server, _attempt.hostname, _attempt.port);
@@ -1525,6 +1585,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
 
   Future<String?> _passwordRequest() async {
     if (_questionCancelled) return null;
+    final afterKey = _given.contains(_Given.key);
     _given
       ..clear()
       ..add(_Given.password);
@@ -1539,7 +1600,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     final gen = _generation;
     final p = await _askText(
       title: 'Password',
-      message: '${_attempt.address}${again ? '\nThe server did not accept the password. Try again.' : ''}',
+      message: '${_attempt.address}\n${again ? 'The server did not accept the password. Try again.' : 'The server has answered, and asks for your password.${afterKey ? ' The key alone was not enough.' : ''}'}',
     );
     // Of an attempt given up meanwhile: no matter for the one after it.
     if (gen != _generation) return null;
@@ -1563,10 +1624,16 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     final answers = <String>[];
     for (final prompt in request.prompts) {
       final isPassword = !prompt.echo && asksPassword(prompt.promptText);
-      // The same question again: the server refused what it was given, and
-      // starts over.
+      // The same question again: the server refused the answer. If it is the
+      // first one, it starts over, and any of the answers may be the wrong
+      // one; if not (a new password that is too short), those before are right.
       String? refused;
       if (_answered.contains(prompt.promptText)) {
+        if (_answered.first != prompt.promptText) {
+          _given
+            ..clear()
+            ..add(isPassword ? _Given.password : _Given.answer);
+        }
         final password = _given.contains(_Given.password);
         if (password) _typedPassword = null;
         refused = password && _given.contains(_Given.answer)

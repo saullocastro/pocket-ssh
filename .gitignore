@@ -25,3 +25,4 @@ build/
 *.keystore
 key.properties
 .metadata
+__pycache__/

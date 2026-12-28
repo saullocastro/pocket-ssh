@@ -15,7 +15,8 @@ Listens on 127.0.0.1 on a free port, accepts user "test" with password
 --auth WAY        log in with a password (as usual), only with a key (none
                   is accepted), only with the code 123456, with both the
                   password and then the code, or with both as the server's
-                  own questions ("asks"); prints each password and code it
+                  own questions ("asks"), or with the password and a new
+                  one of 8 letters or more ("change"); prints each password and code it
                   is given as "GIVEN <text>"
 --port N          listen on port N instead of a free one
 --screens DIR     answer a shell request with the text in DIR/<user>.txt
@@ -35,6 +36,7 @@ AUTH = "password"  # --auth
 
 
 CODE = "One-time password (OATH): "
+NEW = "New password: "
 
 
 def given(what):
@@ -64,20 +66,22 @@ class Server(asyncssh.SSHServer):
         return AUTH == "key"
 
     def kbdint_auth_supported(self):
-        return AUTH in ("code", "asks") or (self.first if AUTH == "both" else NotImplemented)
+        return AUTH in ("code", "asks", "change") or (self.first if AUTH == "both" else NotImplemented)
 
     def get_kbdint_challenge(self, username, lang, submethods):
-        self.asked = "Password: " if AUTH == "asks" else CODE
+        self.asked = "Password: " if AUTH in ("asks", "change") else CODE
         return "", "", "", [(self.asked, False)]
 
     def validate_kbdint_response(self, username, responses):
         given(responses[0])
         if self.asked == CODE:
             return responses == ["123456"]
-        if responses != ["pw"]:
+        if self.asked == NEW and len(responses[0]) >= 8:
+            return True
+        if self.asked != NEW and responses != ["pw"]:
             return False
-        self.asked = CODE
-        return "", "", "", [(CODE, False)]
+        self.asked = NEW if AUTH == "change" else CODE
+        return "", "", "", [(self.asked, False)]
 
     def validate_password(self, username, password):
         given(password)
@@ -205,7 +209,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("root")
     parser.add_argument("--kex")
-    parser.add_argument("--auth", choices=["password", "key", "code", "both", "asks"], default="password")
+    parser.add_argument("--auth", choices=["password", "key", "code", "both", "asks", "change"], default="password")
     parser.add_argument("--login-timeout", type=float)
     parser.add_argument("--max-auth-tries", type=int)
     parser.add_argument("--plain-rename", action="store_true")

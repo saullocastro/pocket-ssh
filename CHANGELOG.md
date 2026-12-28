@@ -2,6 +2,12 @@
 
 Newest first. Each `## X.Y.Z (date)` section becomes the notes of the GitHub Release for `vX.Y.Z`.
 
+## 1.7.6 (2026-12-28)
+
+- **The passphrase of a key is asked for only once an SSH server has greeted.** Since 1.7.4 the app first checked that the connection was taken. But a machine that hangs still takes it, and some VPNs take it in the place of a machine that is off, so the passphrase could be asked for in vain. Now the app says so instead: that the server took the connection and said nothing, that it closed it, or what it said in place of a greeting, such as that it is too busy.
+- **The password box says that the server has answered** and asks for the password, and that the key alone was not enough if the host has one.
+- When a server that has you change your password at the login refuses the new one, the app no longer speaks of "the password or the code".
+
 ## 1.7.5 (2026-12-27)
 
 - **Releases are built with the library versions of `pubspec.lock`.** The setup script replaced them with the newest ones allowed, so a build could have others than the source names. Now the script keeps them, and GitHub's builds stop if they changed. The versions named are brought up to date.
