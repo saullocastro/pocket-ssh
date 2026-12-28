@@ -1433,7 +1433,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
       }
       _onClosed(
         gen,
-        '${_describe(e)}${turnedAway ? ' That happened $_cuts logins in a row, so the server may be turning you away. The app stops trying by itself for an hour.' : ''}',
+        '${_describe(e)}${turnedAway ? ' That happened $_cuts logins in a row, so the server may be turning you away. The app stops trying by itself; coming back after an hour makes one more try.' : ''}',
         error: true,
       );
     }
