@@ -293,7 +293,72 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     _composeFocus.addListener(_onComposeFocus);
     _compose.addListener(_draftChanged);
     _loadPrefs();
-    _connect();
+    widget.session?.again ?? false ? _connectAgain() : _connect();
+  }
+
+  /// The app was started again with this session open: connects, unless the
+  /// last login failed. Servers ban who fails to log in again and again, and
+  /// Android may close the app many times a day.
+  Future<void> _connectAgain() async {
+    final gen = _generation;
+    ({bool refused, int cuts, DateTime at})? failed;
+    try {
+      failed = await Store.failedLogins(h.id);
+    } catch (_) {
+      // Then as ever.
+    }
+    if (!mounted || gen != _generation) return;
+    if (failed != null && !failed.refused) {
+      _cuts = failed.cuts;
+      _cutAt = failed.at;
+    }
+    if (failed == null || (!failed.refused && !_turnedAway)) return _connect();
+    setState(() => _status = _Status.closed);
+    _say('The last login to ${h.title} was not completed. Servers may ban who tries again and again, so the app leaves it to you to try once more.');
+    _say('Press Enter or tap ⟳ to connect.');
+    _report();
+    _syncWakelock();
+  }
+
+  /// Whether this attempt got as far as the login, with something to log in
+  /// with.
+  bool _loginBegan = false;
+  bool get _offered => _loginBegan && (_offersKey || _passwordsSent > 0 || _answered.isNotEmpty);
+  bool _offersKey = false;
+
+  /// How many logins in a row ended with a cut connection, and when the last
+  /// one did. Once or twice, that is the network's doing; a server may turn
+  /// someone away like that too.
+  int _cuts = 0;
+  DateTime? _cutAt;
+  static const _mostCuts = 3;
+
+  /// Three such cuts may still be a bad network: after a while, coming back
+  /// to the app is worth one more try.
+  static const _cutsCountFor = Duration(hours: 1);
+  bool get _cutLately => _cutAt != null && debugNow().difference(_cutAt!).abs() < _cutsCountFor;
+  bool get _turnedAway => _cuts >= _mostCuts && _cutLately;
+
+  void _countCut() {
+    // Those of long ago have nothing to do with it.
+    if (_cuts < _mostCuts && !_cutLately) _cuts = 0;
+    _cuts++;
+    final at = _cutAt = debugNow();
+    final n = _cuts;
+    _note((id) => Store.noteCutLogins(id, n, at));
+  }
+
+  /// Also as soon as the server asks for something after a refusal: the app
+  /// may be closed while the question waits.
+  void _noteRefused() => _note(Store.noteRefusedLogin);
+
+  /// One after the other: the last one counts.
+  Future<void> _noted = Future.value();
+  void _note(Future<void> Function(String id) what) {
+    // Of the host as it was before it was edited.
+    if (!_attempt.logsInAs(h)) return;
+    final id = h.id;
+    _noted = _noted.then((_) => what(id)).catchError((Object _) {});
   }
 
   Future<void> _loadPrefs() async {
@@ -489,6 +554,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
       // And a new saved one comes before one typed.
       if (!_sameLogin(old.host, widget.host) || old.host.password != widget.host.password) _typedPassword = null;
       if (old.host.privateKey != widget.host.privateKey) _typedPassphrase = null;
+      if (!old.host.logsInAs(widget.host)) _cuts = 0;
       _syncWakelock();
       _report();
     }
@@ -766,6 +832,8 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     // screen): the network may have changed meanwhile (the connection
     // dropped in the background, as iOS always does after a while; Wi-Fi
     // turned off). Pick up where we left off.
+    // Left alone after the server cut several logins off: once more, now.
+    if (_status == _Status.closed && _cuts >= _mostCuts && !_cutLately) _loggedInOnce = true;
     if (_status == _Status.closed && _canAutoReconnect) {
       // Now, not after a retry's countdown, nor never if they ran out.
       _retryTimer?.cancel();
@@ -1093,6 +1161,9 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
   @visibleForTesting
   static Future<void> Function()? debugBeforeShell;
 
+  @visibleForTesting
+  static DateTime Function() debugNow = DateTime.now;
+
   Future<SSHSocket> _open() =>
       SSHSocket.connect(_attempt.hostname, _attempt.port, timeout: const Duration(seconds: 15));
 
@@ -1111,7 +1182,8 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     final sub = socket.stream.listen(
       (data) {
         heard += latin1.decode(data);
-        if (heard.contains('SSH-')) end(true);
+        // At the start of a line: some servers repeat what we said.
+        if (RegExp('^SSH-', multiLine: true).hasMatch(heard)) end(true);
         if (heard.length > 10000) end(false);
       },
       onError: (Object e) {
@@ -1167,6 +1239,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     _passwordsSent = 0;
     _answered.clear();
     _given.clear();
+    _loginBegan = _offersKey = false;
     setState(() => _status = _Status.connecting);
     _report();
     _syncWakelock();
@@ -1196,7 +1269,10 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
         return;
       }
 
-      if (identities != null && identities.isNotEmpty) _given.add(_Given.key);
+      if (identities != null && identities.isNotEmpty) {
+        _given.add(_Given.key);
+        _offersKey = true;
+      }
       client = SSHClient(
         socket,
         username: _attempt.username,
@@ -1205,8 +1281,11 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
         algorithms: SSHAlgorithms(
           hostkey: known.hostKeyAlgorithms(_attempt.hostname, port: _attempt.port),
         ),
-        onVerifyHostKeyBlob: (type, fingerprint, hostKey) =>
-            _verifyHostKey(known, fingerprint, hostKey),
+        onVerifyHostKeyBlob: (type, fingerprint, hostKey) async {
+          final ok = await _verifyHostKey(known, fingerprint, hostKey);
+          if (ok && gen == _generation) _loginBegan = true;
+          return ok;
+        },
         // First ask which ways the server takes, as ssh does: no password
         // is asked for, or sent, that it has no use for.
         preferredAuthMethods: const [
@@ -1228,6 +1307,8 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
 
       await client.authenticated;
       _loggedInOnce = true;
+      _cuts = 0;
+      _note(Store.forgetFailedLogins);
       if (gen == _generation) _attemptLoggedIn = true;
       if (gen == _generation) _watchLogin(gen, client, _sessionTimeout);
       if (debugBeforeShell != null) await debugBeforeShell!();
@@ -1335,7 +1416,14 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
           e is SSHHostkeyError ||
           e is SSHKeyDecodeError) {
         _loggedInOnce = false;
+        _cuts = 0;
       }
+      // Closed already: given up by the app, as the login took too long.
+      final cut = abort && _offered && _questionsOpen == 0 && _status == _Status.connecting;
+      if (cut) _countCut();
+      final turnedAway = cut && _turnedAway;
+      if (turnedAway) _loggedInOnce = false;
+      if (e is SSHAuthError && !abort && _offered) _noteRefused();
       // Refused: not to be sent again unasked. (Not when it was accepted, and
       // the server then asked for more.)
       if (!_questionCancelled &&
@@ -1343,7 +1431,11 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
           (e is SSHAuthFailError || (e is SSHAuthAbortError && e.reason is SSHDisconnectError))) {
         _typedPassword = null;
       }
-      _onClosed(gen, _describe(e), error: true);
+      _onClosed(
+        gen,
+        '${_describe(e)}${turnedAway ? ' That happened $_cuts logins in a row, so the server may be turning you away. The app stops trying by itself; coming back after an hour makes one more try.' : ''}',
+        error: true,
+      );
     }
   }
 
@@ -1597,10 +1689,11 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
       _passwordsSent++;
       return known;
     }
+    if (afterKey || again) _noteRefused();
     final gen = _generation;
     final p = await _askText(
       title: 'Password',
-      message: '${_attempt.address}\n${again ? 'The server did not accept the password. Try again.' : 'The server has answered, and asks for your password.${afterKey ? ' The key alone was not enough.' : ''}'}',
+      message: '${_attempt.address}\n${again ? 'The server did not accept the password. Try again.' : 'The server has answered, and asks for your password.${afterKey ? ' The key alone does not log you in here.' : ''}'}',
     );
     // Of an attempt given up meanwhile: no matter for the one after it.
     if (gen != _generation) return null;
@@ -1654,6 +1747,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
         ?refused,
         prompt.promptText.trim(),
       ].where((s) => s.isNotEmpty).join('\n');
+      if (refused != null || _offersKey) _noteRefused();
       final answer = await _askText(
         title: request.name.trim().isEmpty ? _attempt.address : request.name.trim(),
         message: message,

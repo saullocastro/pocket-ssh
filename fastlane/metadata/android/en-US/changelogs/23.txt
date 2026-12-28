@@ -1,0 +1,2 @@
+• After a login that failed, the app no longer logs in by itself when it starts: servers may ban who has too many failed logins.
+• It also stops after three logins in a row that the server cut off.

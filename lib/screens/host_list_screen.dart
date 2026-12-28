@@ -86,6 +86,10 @@ class _HostListScreenState extends State<HostListScreen> {
         hosts.add(result);
       }
     });
+    // What failed before says nothing about the new way.
+    if (existing != null && !existing.logsInAs(result)) {
+      await Store.forgetFailedLogins(result.id).catchError((Object _) {});
+    }
   }
 
   Future<void> _delete(Host host) async {

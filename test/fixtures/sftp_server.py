@@ -18,6 +18,8 @@ Listens on 127.0.0.1 on a free port, accepts user "test" with password
                   own questions ("asks"), or with the password and a new
                   one of 8 letters or more ("change"); prints each password and code it
                   is given as "GIVEN <text>"
+--turn-away FILE  while FILE exists, refuse every password; if it has the text
+                  "cut", by hanging up; "hang", never answer. Prints each as "GIVEN <text>", as --auth
 --port N          listen on port N instead of a free one
 --screens DIR     answer a shell request with the text in DIR/<user>.txt
                   (as --demo), and print each piece of input the client
@@ -26,6 +28,7 @@ Listens on 127.0.0.1 on a free port, accepts user "test" with password
 """
 import argparse
 import asyncio
+import os
 
 import asyncssh
 import asyncssh.sftp
@@ -33,6 +36,7 @@ import asyncssh.sftp
 
 ANY_USER = False  # --demo: any user name, with password "pw"
 AUTH = "password"  # --auth
+TURN_AWAY = None  # --turn-away
 
 
 CODE = "One-time password (OATH): "
@@ -47,6 +51,7 @@ class Server(asyncssh.SSHServer):
     first = False  # --auth both: the password was right, now the code
 
     def connection_made(self, conn):
+        self.conn = conn
         refuse = conn.send_userauth_failure
 
         def send_userauth_failure(partial_success):
@@ -85,6 +90,14 @@ class Server(asyncssh.SSHServer):
 
     def validate_password(self, username, password):
         given(password)
+        if TURN_AWAY and os.path.exists(TURN_AWAY):
+            with open(TURN_AWAY) as f:
+                how = f.read()
+            if how == "hang":
+                return asyncio.sleep(1000, False)
+            if how == "cut":
+                self.conn.abort()
+            return False
         right = (ANY_USER or username == "test") and password == "pw"
         if right and AUTH == "both":
             self.first = self.partial = True
@@ -164,8 +177,9 @@ async def main(args):
     if args.plain_rename:
         handler = asyncssh.sftp.SFTPServerHandler
         handler._extensions = [e for e in handler._extensions if e[0] != b"posix-rename@openssh.com"]
-    global AUTH
+    global AUTH, TURN_AWAY
     AUTH = args.auth
+    TURN_AWAY = args.turn_away
     cls = sftp_class(args.rename_delay)
     key = asyncssh.generate_private_key("ssh-ed25519")
     extra = {}
@@ -210,6 +224,7 @@ if __name__ == "__main__":
     parser.add_argument("root")
     parser.add_argument("--kex")
     parser.add_argument("--auth", choices=["password", "key", "code", "both", "asks", "change"], default="password")
+    parser.add_argument("--turn-away")
     parser.add_argument("--login-timeout", type=float)
     parser.add_argument("--max-auth-tries", type=int)
     parser.add_argument("--plain-rename", action="store_true")

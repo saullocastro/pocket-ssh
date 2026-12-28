@@ -10,7 +10,7 @@ enum SessionStatus { connecting, connected, reconnecting, closed }
 /// all, while the user looks at the host list or another session, until it
 /// is closed.
 class OpenSession {
-  OpenSession._(this.owner, this.id, this._host, {required this.openFiles});
+  OpenSession._(this.owner, this.id, this._host, {required this.openFiles, required this.again});
 
   final Sessions owner;
   final int id;
@@ -28,6 +28,9 @@ class OpenSession {
 
   /// Open the file browser as soon as the first login works.
   final bool openFiles;
+
+  /// Opened by the app itself, as it was open the last time.
+  final bool again;
 
   /// The terminal screen's state, so the host list can ask it to open its
   /// files.
@@ -100,8 +103,8 @@ class Sessions extends ChangeNotifier {
   }
 
   /// Opens a new session to [host] and shows it.
-  OpenSession open(Host host, {bool openFiles = false}) {
-    final session = OpenSession._(this, _nextId++, host, openFiles: openFiles);
+  OpenSession open(Host host, {bool openFiles = false, bool again = false}) {
+    final session = OpenSession._(this, _nextId++, host, openFiles: openFiles, again: again);
     _sessions.add(session);
     _current = session;
     notifyListeners();
