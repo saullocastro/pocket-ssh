@@ -789,6 +789,7 @@ void main() {
       final port0 = server.port;
       final open = <Socket>[];
       final held = <(Socket, List<int>)>[]; // 'stall'
+      final drips = <Socket>[]; // 'drip'
       var m = 'ok';
       var made = 0, ended = 0;
       void serve(ServerSocket srv) => srv.listen((c) async {
@@ -797,6 +798,13 @@ void main() {
               c.destroy();
               return;
             }
+            // A connection reset by the other side: SO_LINGER with no time.
+            void rst() {
+              c.setRawOption(RawSocketOption(1, 13, Uint8List.fromList([1, 0, 0, 0, 0, 0, 0, 0])));
+              c.destroy();
+            }
+
+            if (m == 'rst') return rst();
             // A proxy for a network that breaks: errors on its own
             // sockets (a reset peer) are what it is for.
             c.done.ignore();
@@ -805,7 +813,14 @@ void main() {
               return;
             }
             Stream<List<int>> from = c;
-            if (m == 'web' || m == 'shy') {
+            if (m == 'drip') {
+              // A line now and then, and never the greeting.
+              open.add(c);
+              c.listen((_) {}, onError: (_) {});
+              drips.add(c);
+              return;
+            }
+            if (const {'web', 'shy', 'busy', 'rstlate'}.contains(m)) {
               // Both say nothing until the client has.
               final spoke = Completer<void>();
               final all = StreamController<List<int>>();
@@ -814,6 +829,12 @@ void main() {
                 if (!spoke.isCompleted) spoke.complete();
               }, onDone: all.close, onError: (_) => all.close());
               await spoke.future;
+              if (m == 'rstlate') return rst();
+              if (m == 'busy') {
+                c.write('Exceeded MaxStartups\r\n');
+                await c.close();
+                return;
+              }
               if (m == 'web') {
                 c.write('HTTP/1.1 400 Bad Request\r\n\r\n');
                 await c.close();
@@ -860,6 +881,12 @@ void main() {
           open.clear();
         },
         mode: (String v) async {
+          if (v == 'line') {
+            for (final c in drips) {
+              c.write('wait\r\n');
+            }
+            return;
+          }
           m = v;
           if (v != 'stall' && v != 'downhold') {
             for (final (c, d) in held) {
@@ -1618,23 +1645,41 @@ void main() {
     await until(tester, () => p.count() == 1);
     await settle(tester);
     expect(find.text('Key passphrase'), findsNothing);
-    await tester.pump(const Duration(seconds: 16));
+    await tester.pump(const Duration(seconds: 31));
     await settle(tester);
     expect(find.text('Key passphrase'), findsNothing);
     expect(s.status, SessionStatus.closed);
-    expect(said(s), contains('127.0.0.1 took the connection, but said nothing in 15 s.'));
+    expect(said(s), contains('127.0.0.1 took the connection, but said nothing in 30 s.'));
     expect(said(s), contains('a VPN may have taken the connection in its place, or port ${p.port} is not for SSH.'));
     for (final (mode, text) in [
       ('hangup', 'closed it without a word.'),
-      ('web', 'What answers at 127.0.0.1, port ${p.port}, is not an SSH server.'),
+      ('web', 'said: "HTTP/1.1 400 Bad Request". It may be too busy for the moment, or port ${p.port} is not for SSH.'),
+      ('busy', 'did not greet as an SSH server does, but said: "Exceeded MaxStartups".'),
+      ('rst', 'Connection reset by peer'),
+      ('rstlate', 'Connection reset by peer'),
     ]) {
       await tester.runAsync(() => p.mode(mode));
       await tester.tap(find.byTooltip('Reconnect').hitTestable());
       await tester.pump();
       await until(tester, () => s.status == SessionStatus.closed || find.text('Key passphrase').evaluate().isNotEmpty);
       expect(find.text('Key passphrase'), findsNothing, reason: mode);
-      expect(said(s), contains(text));
+      expect(said(s).split('Connecting to').last, contains(text), reason: mode);
     }
+    expect(said(s), isNot(contains('OS Error')));
+    // Lines now and then don't make it wait for ever.
+    await tester.runAsync(() => p.mode('drip'));
+    await tester.tap(find.byTooltip('Reconnect').hitTestable());
+    await tester.pump();
+    for (var i = 0; i < 4; i++) {
+      await settle(tester);
+      await tester.runAsync(() => p.mode('line'));
+      await settle(tester);
+      expect(s.status, SessionStatus.connecting, reason: 'after ${i * 9} s');
+      await tester.pump(const Duration(seconds: 9));
+    }
+    await settle(tester);
+    expect(s.status, SessionStatus.closed);
+    expect(said(s), contains('but said: "wait".'));
     // One that waits for the client to speak first, as when it shares its
     // port with a web server.
     await tester.runAsync(() => p.mode('shy'));
@@ -1855,6 +1900,21 @@ void main() {
     await again();
     await answer(tester, 'Password', null);
     expect(given, ['old', 'pw', 'pw', 'new']);
+    await closeHome(tester, sessions);
+  }, skip: python == null);
+
+  testWidgets('the password box says that the server answered, and what the key did', (tester) async {
+    final port = await extraServer(tester, [], trust: true);
+    final sessions = await home(tester);
+    var s = sessions.open(Host(id: 'h-pw', hostname: '127.0.0.1', port: port, username: 'shell'));
+    expect(await answer(tester, 'Password', null), allOf(contains('The server has answered, and asks for your password.'), isNot(contains('key'))));
+    await until(tester, () => s.status == SessionStatus.closed);
+    s = sessions.open(Host(id: 'h-key', hostname: '127.0.0.1', port: port, username: 'shell', auth: AuthMethod.key, privateKey: encryptedKey));
+    await answer(tester, 'Key passphrase', 'secret');
+    expect(await answer(tester, 'Password', 'bad'), contains('asks for your password. The key alone was not enough.'));
+    expect(await answer(tester, 'Password', 'pw'), allOf(contains('did not accept the password'), isNot(contains('key'))));
+    await until(tester, () => s.status == SessionStatus.connected);
+    expect(s.status, SessionStatus.connected);
     await closeHome(tester, sessions);
   }, skip: python == null);
 

@@ -1096,28 +1096,53 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
   Future<SSHSocket> _open() =>
       SSHSocket.connect(_attempt.hostname, _attempt.port, timeout: const Duration(seconds: 15));
 
-  static const _greetingTimeout = Duration(seconds: 15);
-
   /// Waits until the server greets as SSH servers do. That a connection is
   /// taken says little: a machine that hangs still does so, and some VPNs do
   /// it for a machine that is off.
   Future<void> _greeted() async {
     final socket = await _open();
+    socket.done.ignore(); // an error comes on the stream too
+    var heard = '';
+    final greeted = Completer<bool>();
+    void end(bool ok) {
+      if (!greeted.isCompleted) greeted.complete(ok);
+    }
+
+    final sub = socket.stream.listen(
+      (data) {
+        heard += latin1.decode(data);
+        if (heard.contains('SSH-')) end(true);
+        if (heard.length > 10000) end(false);
+      },
+      onError: (Object e) {
+        if (!greeted.isCompleted) greeted.completeError(e);
+      },
+      onDone: () => end(false),
+    );
     try {
       // Our own greeting first: some wait for that.
       socket.sink.add(latin1.encode('SSH-2.0-PocketSSH\r\n'));
-      var heard = '';
-      await for (final data in socket.stream.timeout(_greetingTimeout)) {
-        heard += latin1.decode(data);
-        if (heard.contains('SSH-')) return;
-        if (heard.length > 10000) break;
+      var late = false;
+      final ok = await greeted.future.timeout(_loginTimeout, onTimeout: () {
+        late = true;
+        return false;
+      });
+      if (ok) return;
+      // A busy server says so in place of its greeting ("Exceeded
+      // MaxStartups"); a web server says something else.
+      final said = heard
+          .split(RegExp(r'[\r\n]'))
+          .map((l) => l.replaceAll(RegExp(r'[^ -~]'), '').trim())
+          .firstWhere((l) => l.isNotEmpty, orElse: () => '');
+      if (said.isNotEmpty) {
+        throw _NoGreeting('$_server did not greet as an SSH server does, but said: "${said.length > 100 ? '${said.substring(0, 100)}…' : said}". '
+            'It may be too busy for the moment, or port ${_attempt.port} is not for SSH.');
       }
-      throw _NoGreeting(heard.isEmpty
-          ? '$_server took the connection, but closed it without a word. It may be starting up or overloaded.'
-          : 'What answers at $_server, port ${_attempt.port}, is not an SSH server.');
-    } on TimeoutException {
-      throw _NoGreeting(_silent(_greetingTimeout));
+      throw _NoGreeting(late
+          ? _silent(_loginTimeout)
+          : '$_server took the connection, but closed it without a word. It may be starting up or overloaded.');
     } finally {
+      unawaited(sub.cancel());
       socket.destroy();
     }
   }
@@ -1499,6 +1524,8 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
       return 'The private key could not be read. Is the passphrase right?';
     }
     if (e is SSHSocketError) return _broke(e.error);
+    // (An OSError: the connection was gone again before it could be used.)
+    if (e is OSError) return unreachable(SocketException(e.message, osError: e), _server, _attempt.hostname, _attempt.port);
     if (e is SocketException) {
       if (_status == _Status.connected) return _broke(e);
       return unreachable(e, _server, _attempt.hostname, _attempt.port);
@@ -1558,6 +1585,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
 
   Future<String?> _passwordRequest() async {
     if (_questionCancelled) return null;
+    final afterKey = _given.contains(_Given.key);
     _given
       ..clear()
       ..add(_Given.password);
@@ -1572,7 +1600,7 @@ class TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObser
     final gen = _generation;
     final p = await _askText(
       title: 'Password',
-      message: '${_attempt.address}${again ? '\nThe server did not accept the password. Try again.' : ''}',
+      message: '${_attempt.address}\n${again ? 'The server did not accept the password. Try again.' : 'The server has answered, and asks for your password.${afterKey ? ' The key alone was not enough.' : ''}'}',
     );
     // Of an attempt given up meanwhile: no matter for the one after it.
     if (gen != _generation) return null;

@@ -1,1 +1,2 @@
 • The passphrase of a key is asked for only once an SSH server has greeted: no longer in vain when a machine hangs, or a VPN takes the connection in the place of one that is off.
+• The password box says that the server has answered.

@@ -218,7 +218,7 @@ def main():
     adb("shell", "settings put secure show_ime_with_hard_keyboard 1")
     adb("shell", "am start -W -n %s/.MainActivity" % APP)
     for _ in range(60):
-        if "mInputShown=true" in adb("shell", "dumpsys input_method"):
+        if "mInputShown=true" in adb("shell", "dumpsys input_method", check=False):
             break
         time.sleep(1)
     else:
@@ -228,7 +228,7 @@ def main():
     print("keyboard:", adb("shell", "settings get secure default_input_method"))
     expect("the app knows it is Google's", gboard, "true")
     expect("and asks for a field in which it corrects nothing", field, "url")
-    print(re.findall(r"inputType=\S+ imeOptions=\S+", adb("shell", "dumpsys input_method"))[:2])
+    print(re.findall(r"inputType=\S+ imeOptions=\S+", adb("shell", "dumpsys input_method", check=False))[:2])
     seen = nodes()
     print("nodes:", seen)
     keys = {name.lower(): (x, y) for name, x, y in seen if len(name) == 1}
